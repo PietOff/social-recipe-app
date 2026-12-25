@@ -123,6 +123,11 @@ export function isSameRecipe(a: Partial<Recipe>, b: Partial<Recipe>): boolean {
   return !!a.title && a.title === b.title;
 }
 
+/** Photos made by the AI are kept in the recipe itself (lib/recipePhoto.ts). */
+export function hasGeneratedPhoto(recipe: Partial<Recipe>): boolean {
+  return !!recipe.image_url?.startsWith('data:image/');
+}
+
 /**
  * Thumbnail source for a recipe.
  *
@@ -132,6 +137,8 @@ export function isSameRecipe(a: Partial<Recipe>, b: Partial<Recipe>): boolean {
  * was recorded.
  */
 export function thumbnailSrc(recipe: Partial<Recipe>): string | undefined {
+  // A generated photo is only there because the video had none.
+  if (hasGeneratedPhoto(recipe)) return recipe.image_url;
   const vid = recipe.video_id || videoIdFromUrl(recipe.source_url);
   if (vid) return `/api/thumbnail?video_id=${encodeURIComponent(vid)}`;
   return recipe.image_url || recipe.image || undefined;

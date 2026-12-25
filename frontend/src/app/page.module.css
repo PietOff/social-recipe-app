@@ -1537,3 +1537,15 @@
   opacity: 0.6;
   margin: 0.15rem 0 0;
 }
+
+/* Marks a photo the AI made, so nobody expects their dish to look like it. */
+.aiPhoto {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 0.68rem;
+}

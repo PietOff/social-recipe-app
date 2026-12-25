@@ -301,6 +301,7 @@ const en = {
     spices: 'Herbs & spices', frozen: 'Frozen', drinks: 'Drinks', other: 'Other',
   },
   inTrolley: 'In the trolley',
+  aiPhoto: 'AI photo',
   offline: 'No connection. Your cookbook, week menu and groceries still work; fetching new recipes does not.',
 };
 
@@ -577,6 +578,7 @@ const nl: Strings = {
     spices: 'Kruiden & specerijen', frozen: 'Diepvries', drinks: 'Dranken', other: 'Overig',
   },
   inTrolley: 'In het karretje',
+  aiPhoto: 'AI-foto',
   offline: 'Geen verbinding. Je kookboek, weekmenu en boodschappen werken gewoon; nieuwe recepten ophalen niet.',
 };
 
