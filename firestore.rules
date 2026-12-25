@@ -51,6 +51,15 @@ service cloud.firestore {
       allow update, delete: if signedIn() && request.auth.uid == resource.data.created_by;
     }
 
+    // Week menu and shopping list: one document per account, for its owner only.
+    match /user_state/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn()
+                            && request.auth.uid == uid
+                            && request.resource.data.keys().hasOnly(['state', 'updated_at'])
+                            && request.resource.data.state is string;
+    }
+
     // Import job status, written by the backend's Admin SDK (which bypasses
     // rules); the client only ever reads its own.
     match /import_jobs/{jobId} {
