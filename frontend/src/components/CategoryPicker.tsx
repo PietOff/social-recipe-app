@@ -70,7 +70,8 @@ export default function CategoryPicker({
       ) : (
         <div className={pageStyles.filterContainer} role="group" aria-label={t.browseMeals}>
           <Chip active={meal === null} onClick={() => onMeal(null)} label={t.allMeals} count={total} />
-          {meals.map(m => (
+          {/* The chosen meal comes first, so it never sits off-screen. */}
+          {[...meals].sort((a, b) => Number(b.value === meal) - Number(a.value === meal)).map(m => (
             <Chip key={m.value} active={meal === m.value} onClick={() => onMeal(m.value)} label={`${ICONS[m.value]} ${labelText(m.value, lang)}`} count={m.count} />
           ))}
         </div>
