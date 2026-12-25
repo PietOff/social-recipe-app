@@ -31,4 +31,7 @@ services:
         sync: false
       - key: RATE_LIMIT_PER_MIN
         value: "20"
+      # Generated photos cost money (about $0.034 each); most per day, all users.
+      - key: PHOTO_DAILY_MAX
+        value: "10"
     plan: free

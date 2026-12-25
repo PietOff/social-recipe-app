@@ -51,6 +51,7 @@ import {
   isPlatformUrl,
   isWebUrl,
   thumbnailSrc,
+  hasGeneratedPhoto,
   withoutCountUnits,
   findSavedRecipe,
   loadFailedImportIds,
@@ -82,6 +83,7 @@ import ShoppingListView from '../components/ShoppingListView';
 import CookingMode from '../components/CookingMode';
 import WeekPlanView, { dayLabel } from '../components/WeekPlanView';
 import { addDays, addMeal, EMPTY_PLAN, loadPlan, MealPlan, planEntries, savePlan, toDay } from '../lib/plan';
+import { usePhotoBackfill } from '../hooks/usePhotoBackfill';
 import { useStateSync } from '../hooks/useStateSync';
 import { registerOffline, useOnline } from '../lib/offline';
 
@@ -823,6 +825,21 @@ function HomeContent() {
       return next;
     });
   }, [user]);
+
+  // Photos for recipes that have none, made from the title and ingredients.
+  const reportMissingPhoto = usePhotoBackfill(!!user && !cookbookLoading && online, savedRecipes, (key, photo) => {
+    if (!user) return;
+    setSavedRecipes(prev => {
+      const next = prev.map(r => (recipeKey(r) === key ? { ...r, image_url: photo } : r));
+      try {
+        localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(next));
+      } catch { /* quota */ }
+      const changed = next.find(r => recipeKey(r) === key);
+      if (changed?.id) updateRecipeInCloud(user.id, changed).catch(e => console.warn('Saving photo failed', e));
+      return next;
+    });
+    setRecipe(cur => (cur && recipeKey(cur) === key ? { ...cur, image_url: photo } : cur));
+  });
 
   const [estimatingNutrition, setEstimatingNutrition] = useState(false);
   const nutritionAttempted = React.useRef(new Set<string>());
@@ -2242,6 +2259,8 @@ function HomeContent() {
                       <div className={styles.cookbookImage}>
                         {thumb ? (
                           <img
+                            // A new photo gets a new element: the failed one was hidden by hand.
+                            key={thumb}
                             src={thumb}
                             loading="lazy"
                             decoding="async"
@@ -2250,13 +2269,15 @@ function HomeContent() {
                             referrerPolicy="no-referrer"
                             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                             onError={(e) => {
+                              reportMissingPhoto(r);
                               e.currentTarget.style.display = 'none';
                               const siblingSpan = e.currentTarget.nextElementSibling as HTMLElement;
                               if (siblingSpan) siblingSpan.style.display = 'block';
                             }}
                           />
                         ) : null}
-                        <span style={{ fontSize: '2rem', display: thumb ? 'none' : 'block' }}>🍳</span>
+                        <span key={`icon-${thumb}`} style={{ fontSize: '2rem', display: thumb ? 'none' : 'block' }}>🍳</span>
+                        {hasGeneratedPhoto(r) && <span className={styles.aiPhoto}>{t.aiPhoto}</span>}
                       </div>
                       <div className={styles.cookbookContent}>
                         <h4>{localized(r, lang).title}</h4>
