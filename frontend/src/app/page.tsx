@@ -56,6 +56,7 @@ import {
   loadFailedImportIds,
   clearFailedImportIds,
 } from '../lib/recipes';
+import { useTyping } from '../hooks/useTyping';
 import { useCollectionImport, CollectionVideo } from '../hooks/useCollectionImport';
 import { addPendingSync, flushPendingSync, loadPendingSync, mergeSynced } from '../lib/sync';
 import { MOOD_CHIPS, recommendFromCookbook, Suggestion } from '../lib/recommend';
@@ -115,7 +116,6 @@ function HomeContent() {
   // Videos that previously extracted to zero ingredients; skipped on later runs.
   const [failedVideoIds, setFailedVideoIds] = useState<Set<string>>(new Set());
   const { progress: importProgress, start: startImport, cancel: cancelImport, resume: resumeImport, dismiss: dismissImport, resumable } = useCollectionImport();
-  const cookbookScrollY = React.useRef(0);
   const [cookbookLoading, setCookbookLoading] = useState(false);
   const [cookbookError, setCookbookError] = useState<string | null>(null);
   // Recipes that were saved while signed in but never reached Firestore.
@@ -953,8 +953,7 @@ function HomeContent() {
   const planToShopping = (monday: string) => {
     const entries = planEntries(plan, savedRecipes, monday, toDay(new Date()), r => localized(r, lang));
     setShoppingList(prev => setPlanEntries(prev, monday, entries));
-    setView('shopping');
-    window.scrollTo({ top: 0 });
+    openAtTop('shopping');
   };
   const planOpenRecipe = (day: string) => {
     if (!recipe) return;
@@ -1048,15 +1047,36 @@ function HomeContent() {
   };
 
   // --- VIEW STATE ---
-  const [view, setView] = useState<'home' | 'cookbook' | 'details' | 'suggest' | 'shopping' | 'plan'>('home');
+  type View = 'home' | 'cookbook' | 'details' | 'suggest' | 'shopping' | 'plan';
+  const [view, setView] = useState<View>('home');
+  // Each view keeps its own scroll position. They share one page, so without
+  // this a new view opened wherever the previous one was scrolled to.
+  const scrollPositions = React.useRef<Partial<Record<View, number>>>({});
+  const goTo = (target: View) => {
+    if (target === view) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    scrollPositions.current[view] = window.scrollY;
+    setView(target);
+  };
+  const openAtTop = (target: View) => {
+    scrollPositions.current[view] = window.scrollY;
+    scrollPositions.current[target] = 0;
+    setView(target);
+  };
+  React.useLayoutEffect(() => {
+    window.scrollTo({ top: scrollPositions.current[view] ?? 0 });
+  }, [view]);
+  const typing = useTyping();
   // Where closing an open recipe goes back to.
-  const detailsFrom = React.useRef<'cookbook' | 'plan'>('cookbook');
+  const detailsFrom = React.useRef<'cookbook' | 'plan' | 'suggest'>('cookbook');
+  const openRecipe = (r: Recipe, from: 'cookbook' | 'plan' | 'suggest') => {
+    detailsFrom.current = from;
+    setRecipe(r);
+    openAtTop('details');
+  };
   const closeRecipe = () => {
     setRecipe(null);
     if (view !== 'details') return;
     setView(detailsFrom.current);
-    detailsFrom.current = 'cookbook';
-    setTimeout(() => window.scrollTo({ top: cookbookScrollY.current, behavior: 'smooth' }), 50);
   };
 
   // --- "What am I feeling like?" ---
@@ -1329,7 +1349,7 @@ function HomeContent() {
                         <div style={{ fontSize: '0.75rem', opacity: 0.6 }}>{user.email}</div>
                       </div>
                       <div className={styles.userMenuDivider} />
-                      <button className={styles.userMenuItem} onClick={() => { setUserMenuOpen(false); setView('cookbook'); }}>
+                      <button className={styles.userMenuItem} onClick={() => { setUserMenuOpen(false); goTo('cookbook'); }}>
                         <span>📚</span> {t.myCookbook(savedRecipes.length)}
                       </button>
                       <button className={styles.userMenuItem} onClick={handleExportCookbook}>
@@ -1352,10 +1372,8 @@ function HomeContent() {
                 <button
                   onClick={handleGoogleLogin}
                   disabled={authLoading}
-                  className={styles.button}
+                  className={`${styles.button} ${styles.signIn}`}
                   style={{
-                    padding: '0.5rem 1.2rem',
-                    fontSize: '0.88rem',
                     background: 'var(--primary-gradient)',
                     border: 'none',
                     borderRadius: '24px',
@@ -1373,20 +1391,20 @@ function HomeContent() {
           </div>
 
           {/* NAVIGATION BUTTONS */}
-          <nav className={styles.navButtons}>
+          <nav className={`${styles.navButtons} ${typing ? styles.navHidden : ''}`}>
             {([
-              ['home', t.newRecipe, view === 'home' || (view === 'details' && detailsFrom.current !== 'plan')],
-              ['cookbook', t.cookbookNav, view === 'cookbook'],
+              ['home', t.newRecipe, view === 'home'],
+              ['cookbook', t.cookbookNav, view === 'cookbook' || (view === 'details' && detailsFrom.current === 'cookbook')],
               ['plan', t.planNav, view === 'plan' || (view === 'details' && detailsFrom.current === 'plan')],
               ['shopping', t.shoppingNav, view === 'shopping'],
-              ['suggest', t.whatToCook, view === 'suggest'],
+              ['suggest', t.whatToCook, view === 'suggest' || (view === 'details' && detailsFrom.current === 'suggest')],
             ] as const).map(([target, label, active]) => {
               // "📚 Kookboek": the icon goes above the word on a phone.
               const space = label.indexOf(' ');
               return (
                 <button
                   key={target}
-                  onClick={() => setView(target)}
+                  onClick={() => goTo(target)}
                   className={styles.button}
                   aria-current={active ? 'page' : undefined}
                   style={{ background: active ? 'var(--primary-gradient)' : 'rgba(255,255,255,0.1)', opacity: active ? 1 : 0.7 }}
@@ -1706,7 +1724,7 @@ function HomeContent() {
                       type="button"
                       className={styles.iconButton}
                       style={{ width: 'auto', padding: '0 0.9rem', fontSize: '0.9rem', borderRadius: 22 }}
-                      onClick={() => (onShoppingList ? setView('shopping') : addToShopping([shownRecipe ?? recipe], scaleFactor))}
+                      onClick={() => (onShoppingList ? goTo('shopping') : addToShopping([shownRecipe ?? recipe], scaleFactor))}
                     >
                       {onShoppingList ? t.onShoppingList : t.addToShopping}
                     </button>
@@ -1822,10 +1840,7 @@ function HomeContent() {
                           key={key}
                           className={styles.cookbookItem}
                           onClick={() => {
-                            cookbookScrollY.current = window.scrollY;
-                            setRecipe(match);
-                            setView('details');
-                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                        openRecipe(match, 'suggest');
                           }}
                         >
                           <div className={styles.cookbookImage}>
@@ -1946,10 +1961,7 @@ function HomeContent() {
                       key={key}
                       className={styles.cookbookItem}
                       onClick={() => {
-                        cookbookScrollY.current = window.scrollY;
-                        setRecipe(suggested);
-                        setView('details');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                        openRecipe(suggested, 'suggest');
                       }}
                     >
                       <div className={styles.cookbookImage}>
@@ -2003,12 +2015,8 @@ function HomeContent() {
               week={planWeek}
               onWeek={setPlanWeek}
               onOpen={(r, people) => {
-                detailsFrom.current = 'plan';
-                cookbookScrollY.current = window.scrollY;
                 plannedPeople.current = people;
-                setRecipe(r);
-                setView('details');
-                window.scrollTo({ top: 0 });
+                openRecipe(r, 'plan');
               }}
               onShop={planToShopping}
             />
@@ -2067,7 +2075,7 @@ function HomeContent() {
                     <option value="quickest">{t.sortQuickest}</option>
                   </select>
                   {shoppingList.entries.length > 0 && (
-                    <button onClick={() => setView('shopping')} className={`${styles.button} ${styles.toolButton}`}>
+                    <button onClick={() => goTo('shopping')} className={`${styles.button} ${styles.toolButton}`}>
                       {t.shoppingButton(shoppingList.entries.length)}
                     </button>
                   )}
@@ -2128,7 +2136,7 @@ function HomeContent() {
                       onClick={() => {
                         addToShopping(savedRecipes.filter(r => bulkSelected.has(recipeKey(r))).map(r => localized(r, lang)));
                         setSelectMode(false); setBulkSelected(new Set());
-                        setView('shopping'); window.scrollTo({ top: 0, behavior: 'smooth' });
+                        openAtTop('shopping');
                       }}
                       className={`${styles.button} ${styles.bulkButton}`}
                       disabled={bulkSelected.size === 0}
@@ -2230,7 +2238,7 @@ function HomeContent() {
                           anchorRef.current = idx;
                           setBulkSelected(prev => { const n = new Set(prev); isSelected ? n.delete(key) : n.add(key); return n; });
                         } else {
-                          detailsFrom.current = 'cookbook'; cookbookScrollY.current = window.scrollY; setRecipe(r); setView('details'); window.scrollTo({ top: 0, behavior: 'smooth' });
+                          openRecipe(r, 'cookbook');
                         }
                       }}
                     >

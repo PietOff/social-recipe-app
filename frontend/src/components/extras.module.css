@@ -66,7 +66,7 @@
   border-radius: 10px;
   color: #fff;
   font: inherit;
-  font-size: 0.95rem;
+  font-size: 1rem; /* below 16px iOS zooms in on focus */
   padding: 0.6rem 0.75rem;
 }
 
@@ -159,6 +159,9 @@
 
 .chip {
   display: inline-flex;
+  max-width: 100%;
+  /* One long word in a title used to push the page wider than the screen. */
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 0.35rem;
   padding: 0.3rem 0.4rem 0.3rem 0.75rem;
@@ -168,6 +171,7 @@
 }
 
 .chip button {
+  flex-shrink: 0;
   width: 22px;
   height: 22px;
   border-radius: 50%;
@@ -250,6 +254,7 @@
 
 .itemText {
   display: flex;
+  overflow-wrap: anywhere;
   flex-direction: column;
   gap: 0.1rem;
   min-width: 0;
