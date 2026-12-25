@@ -259,3 +259,20 @@ export async function recipeExistsInCloud(uid: string, recipe: Partial<Recipe>):
   const id = await recipeDocId(uid, recipe);
   return (await getDoc(doc(db, 'recipes', id))).exists();
 }
+
+/**
+ * Saves a recipe someone shared. One that is already in this cookbook stays as
+ * it is, with its own edits. Without a link the title is the identity, so a
+ * different recipe with the same title is saved under a numbered one.
+ */
+export async function keepSharedRecipe(uid: string, shared: Recipe): Promise<void> {
+  requireConnection();
+  const linked = !!(shared.source_url || shared.video_id);
+  for (let n = 1; ; n++) {
+    const recipe: Recipe = { ...shared, id: undefined, created_at: undefined, title: n === 1 ? shared.title : `${shared.title} (${n})` };
+    const existing = await getDoc(doc(db, 'recipes', await recipeDocId(uid, recipe)));
+    if (!existing.exists()) { await saveRecipeToCloud(uid, recipe); return; }
+    const items = (list: Ingredient[] = []) => list.map(i => i.item).join('|');
+    if (linked || items(existing.data().ingredients) === items(shared.ingredients)) return;
+  }
+}

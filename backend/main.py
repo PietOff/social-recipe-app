@@ -165,6 +165,16 @@ def require_user(authorization: Optional[str] = Header(None)) -> str:
         raise HTTPException(status_code=401, detail="Invalid or expired session. Please sign in again.")
 
 
+def require_account(authorization: Optional[str] = Header(None)) -> dict:
+    """A signed-in user whose email address Google has confirmed: uid, email, name."""
+    uid = require_user(authorization)
+    claims = fb_auth.verify_id_token(_bearer(authorization))
+    email = (claims.get("email") or "").strip().lower()
+    if not email or not claims.get("email_verified"):
+        raise HTTPException(status_code=403, detail="This needs an account with a confirmed email address.")
+    return {"uid": uid, "email": email, "name": (claims.get("name") or "").strip()[:80]}
+
+
 def optional_user(authorization: Optional[str] = Header(None)) -> Optional[str]:
     """Soft auth: identifies the caller when possible, but allows anonymous use."""
     token = _bearer(authorization)
@@ -2712,6 +2722,90 @@ def import_collection_background(
         "accepted": len(urls),
         "job_path": f"import_jobs/{user_id}_{job_id}",
     }
+
+
+# --- Sharing with another account ------------------------------------------
+# A share link that waits in the other person's app. Written and read here with
+# the Admin SDK, so the collection stays closed to browsers.
+
+SHARE_TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
+EMAIL_RE = re.compile(r"^[^@\s/]{1,64}@[^@\s/]+\.[^@\s/]{2,}$")
+MAX_WAITING_PER_SENDER = 20
+
+
+class SendShareRequest(BaseModel):
+    email: str
+    token: str
+    count: int = 1
+
+
+class DismissShareRequest(BaseModel):
+    id: str
+
+
+def _inbox():
+    if not db:
+        raise HTTPException(status_code=503, detail="Database is not configured on the server.")
+    return db.collection("share_inbox")
+
+
+def _waiting(email: str) -> list:
+    """The shares waiting for this address; expired ones are cleared on the way."""
+    now = int(time.time() * 1000)
+    waiting = []
+    for snap in _inbox().where("to", "==", email).limit(200).stream():
+        item = snap.to_dict() or {}
+        if item.get("expires_at", 0) <= now:
+            snap.reference.delete()
+        else:
+            waiting.append((snap.id, item))
+    return sorted(waiting, key=lambda x: -x[1].get("created_at", 0))
+
+
+@app.post("/send-share")
+def send_share(request: SendShareRequest, me: dict = Depends(require_account), _rl: None = Depends(rate_limit)):
+    """Puts one of the caller's share links in another person's app. The answer is
+    the same whether or not that address has an account, so it reveals nothing."""
+    to = request.email.strip().lower()
+    if not EMAIL_RE.match(to) or len(to) > 200:
+        raise HTTPException(status_code=422, detail="That is not a valid email address.")
+    if to == me["email"]:
+        raise HTTPException(status_code=422, detail="That is your own email address.")
+    inbox = _inbox()
+    link = db.collection("shared_links").document(request.token).get() if SHARE_TOKEN_RE.match(request.token) else None
+    shared = link.to_dict() if link is not None and link.exists else None
+    if not shared or shared.get("created_by") != me["uid"]:
+        raise HTTPException(status_code=404, detail="Share link not found or expired.")
+    if sum(1 for _, x in _waiting(to) if x.get("from_uid") == me["uid"]) >= MAX_WAITING_PER_SENDER:
+        raise HTTPException(status_code=429, detail="This person still has many of your shares waiting.")
+    key = hashlib.sha256(f"{to}|{request.token}".encode("utf-8")).hexdigest()[:40]
+    inbox.document(key).set({
+        "to": to,
+        "from_uid": me["uid"],
+        "from_name": me["name"] or me["email"],
+        "from_email": me["email"],
+        "token": request.token,
+        "count": max(1, min(request.count, 100_000)),
+        "created_at": int(time.time() * 1000),
+        "expires_at": int(shared.get("expires_at") or 0),
+    })
+    return {"sent": True}
+
+
+@app.post("/share-inbox")
+def share_inbox(me: dict = Depends(require_account), _rl: None = Depends(rate_limit)):
+    fields = ("from_name", "from_email", "token", "count", "created_at")
+    return {"items": [{"id": i, **{f: x.get(f) for f in fields}} for i, x in _waiting(me["email"])]}
+
+
+@app.post("/share-inbox/dismiss")
+def dismiss_share(request: DismissShareRequest, me: dict = Depends(require_account), _rl: None = Depends(rate_limit)):
+    inbox = _inbox()
+    if re.match(r"^[0-9a-f]{40}$", request.id):
+        snap = inbox.document(request.id).get()
+        if snap.exists and (snap.to_dict() or {}).get("to") == me["email"]:
+            snap.reference.delete()
+    return {"ok": True}
 
 
 # --- Thumbnail resolver ----------------------------------------------------
