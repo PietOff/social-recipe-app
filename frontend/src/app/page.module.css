@@ -71,6 +71,11 @@
 }
 
 /* NL / EN switch next to the account chip. */
+.signIn {
+  padding: 0.5rem 1.2rem;
+  font-size: 0.88rem;
+}
+
 .langToggle {
   min-width: 40px;
   min-height: 36px;
@@ -256,9 +261,13 @@
   white-space: nowrap;
 }
 
-.button:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.1);
+/* A phone keeps :hover on whatever was tapped last, which left that button
+   sitting higher than its neighbours. */
+@media (hover: hover) {
+  .button:hover {
+    transform: translateY(-1px);
+    filter: brightness(1.1);
+  }
 }
 
 .button:active {
@@ -773,7 +782,8 @@
   .main {
     padding: 1rem 0 calc(80px + env(safe-area-inset-bottom));
     padding-top: max(1.5rem, calc(env(safe-area-inset-top) + 1rem));
-    min-height: 100dvh;
+    /* svh, not dvh: dvh changes as the browser bars slide in and out. */
+    min-height: 100svh;
   }
 
   .container {
@@ -801,6 +811,7 @@
   .authArea {
     position: static;
     transform: none;
+    min-width: 0;
   }
 
   .userChip {
@@ -828,12 +839,28 @@
     gap: 0.3rem;
     padding: 0.5rem 0.5rem;
     padding-bottom: max(0.6rem, env(safe-area-inset-bottom));
-    background: rgba(15, 15, 19, 0.98);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
+    background: #0f0f13;
     border-top: 1px solid rgba(255, 255, 255, 0.1);
     box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.5);
     justify-content: center;
+  }
+
+  /* The long Dutch label made the page wider than the screen. */
+  .button.signIn {
+    width: auto;
+    min-width: 0;
+    padding: 0.4rem 0.7rem;
+    font-size: 0.82rem;
+    line-height: 1.15;
+    white-space: normal;
+  }
+
+  .shareLinkInput {
+    font-size: 1rem;
+  }
+
+  .navHidden {
+    display: none;
   }
 
   .navButtons .button {
@@ -843,7 +870,7 @@
     flex-direction: column;
     gap: 0.1rem;
     padding: 0.4rem 0.1rem;
-    font-size: 0.68rem;
+    font-size: clamp(0.53rem, 2.5vw, 0.68rem);
     border-radius: 12px;
     justify-content: center;
     width: auto;
@@ -1030,7 +1057,7 @@
     flex: 1 1 0;
     min-width: 0;
     min-height: 44px;
-    font-size: 0.9rem;
+    font-size: 1rem; /* anything smaller makes iOS zoom in, and stay zoomed */
   }
 
   .toolButton {
