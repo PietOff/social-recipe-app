@@ -99,7 +99,7 @@ self.addEventListener('fetch', event => {
   if (url.origin !== self.location.origin) return;
   if (request.mode === 'navigate') {
     if (url.pathname === '/') event.respondWith(page(event));
-  } else if (url.pathname.startsWith('/_next/static/') || /^\/(icon-\d+\.png|manifest\.json)$/.test(url.pathname)) {
+  } else if (url.pathname.startsWith('/_next/static/') || /^\/(icon-\d+\.png|manifest\.json|meals\/[a-z]+\.webp)$/.test(url.pathname)) {
     event.respondWith(asset(request));
   } else if (url.pathname === '/api/thumbnail') {
     event.respondWith(photo(event));

@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { labelText, useLang } from '../lib/i18n';
 import { Category, Meal, MealCategory } from '../lib/categories';
 import { LabelFacet } from '../lib/labels';
-import { thumbnailSrc } from '../lib/recipes';
 import pageStyles from '../app/page.module.css';
 import styles from './categories.module.css';
 
@@ -23,16 +22,6 @@ interface Props {
   total: number;
   /** Chips instead of tiles for the meals. */
   compact: boolean;
-}
-
-/** The tile's photo: the first recipe whose photo loads, or just the icon. */
-function MealPhoto({ meal }: { meal: MealCategory }) {
-  const [tried, setTried] = useState(0);
-  const sources = meal.recipes.slice(0, 4).map(thumbnailSrc).filter(Boolean);
-  const src = sources[tried];
-  return src
-    ? <img key={src} src={src} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setTried(n => n + 1)} />
-    : null;
 }
 
 function Chip({ active, onClick, label, count }: { active: boolean; onClick: () => void; label: string; count?: number }) {
@@ -61,7 +50,8 @@ export default function CategoryPicker({
         <div className={styles.tiles} role="group" aria-label={t.browseMeals}>
           {meals.map(m => (
             <button key={m.value} type="button" className={styles.tile} onClick={() => onMeal(m.value)}>
-              <MealPhoto meal={m} />
+              {/* AI-made pictures of the kind of dish, not of a recipe in the cookbook. */}
+              <img src={`/meals/${m.value.toLowerCase()}.webp`} alt="" />
               <span>{ICONS[m.value]} {labelText(m.value, lang)}</span>
               <small>{t.recipeCount(m.count)}</small>
             </button>
