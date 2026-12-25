@@ -1,6 +1,7 @@
 import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { Ingredient, Recipe } from '../types';
+import { instagramShortcode } from './instagramCover';
 import { isCountUnit } from './quantity';
 
 const PLATFORM_DOMAINS = ['tiktok.com', 'instagram.com', 'youtube.com', 'youtu.be'];
@@ -134,7 +135,13 @@ export function isSameRecipe(a: Partial<Recipe>, b: Partial<Recipe>): boolean {
 export function thumbnailSrc(recipe: Partial<Recipe>): string | undefined {
   const vid = recipe.video_id || videoIdFromUrl(recipe.source_url);
   if (vid) return `/api/thumbnail?video_id=${encodeURIComponent(vid)}`;
-  return recipe.image_url || recipe.image || undefined;
+  const stored = recipe.image_url || recipe.image || undefined;
+  // Instagram's own links expire; a copy in our storage does not.
+  const post = instagramShortcode(recipe.source_url);
+  if (post && !stored?.startsWith('https://firebasestorage.googleapis.com/')) {
+    return `/api/thumbnail?instagram=${encodeURIComponent(post)}`;
+  }
+  return stored;
 }
 
 /** "400 g" from amount + unit, without doubling a unit the amount already
