@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useLang } from '../lib/i18n';
-import { aggregate, ShoppingList, toText } from '../lib/shopping';
+import { aggregate, ShoppingItem, ShoppingList, toText } from '../lib/shopping';
+import { Aisle, AISLES, aisleOf } from '../lib/aisles';
 import { formatAmount } from '../lib/scale';
 import pageStyles from '../app/page.module.css';
 import styles from './extras.module.css';
@@ -11,24 +12,34 @@ interface Props {
   onRemoveRecipe: (recipeKey: string) => void;
   onUncheckAll: () => void;
   onClear: () => void;
+  onAddExtra: (text: string) => void;
+  onRemoveExtra: (itemKey: string) => void;
 }
 
 /**
  * The combined shopping list. Items from several recipes are merged and
- * quantities of the same unit added up; ticking an item crosses it off.
+ * quantities of the same unit added up, grouped by supermarket section. Ticking
+ * an item moves it to the trolley at the bottom.
  */
-export default function ShoppingListView({ list, onToggle, onRemoveRecipe, onUncheckAll, onClear }: Props) {
+export default function ShoppingListView({ list, onToggle, onRemoveRecipe, onUncheckAll, onClear, onAddExtra, onRemoveExtra }: Props) {
   const { t, lang } = useLang();
   const [copied, setCopied] = useState(false);
   const items = useMemo(() => aggregate(list, lang), [list, lang]);
-  // Unticked first, so what is still to buy stays at the top.
-  const ordered = useMemo(
-    () => [...items].sort((a, b) => Number(list.checked.includes(a.key)) - Number(list.checked.includes(b.key))),
-    [items, list.checked],
-  );
+  const [draft, setDraft] = useState('');
+  // Still to buy per section, in walking order; ticked items go in the trolley.
+  const sections = useMemo(() => {
+    const open = new Map<Aisle, ShoppingItem[]>();
+    for (const item of items) {
+      if (list.checked.includes(item.key)) continue;
+      const aisle = aisleOf(item.name);
+      open.set(aisle, [...(open.get(aisle) ?? []), item]);
+    }
+    return AISLES.filter(a => open.has(a)).map(a => ({ title: t.aisles[a], items: open.get(a) ?? [] }));
+  }, [items, list.checked, t]);
+  const bought = items.filter(item => list.checked.includes(item.key));
 
   const copy = async () => {
-    const text = `${t.shoppingList}\n\n${toText(items, list.checked)}`;
+    const text = `${t.shoppingList}\n\n${toText([...sections.flatMap(s => s.items), ...bought], list.checked)}`;
     try {
       if (navigator.share && /Mobi|Android/i.test(navigator.userAgent)) {
         await navigator.share({ title: t.shoppingList, text });
@@ -65,47 +76,80 @@ export default function ShoppingListView({ list, onToggle, onRemoveRecipe, onUnc
         )}
       </div>
 
-      {list.entries.length === 0 ? (
+      <form
+        className={styles.addItem}
+        onSubmit={e => { e.preventDefault(); onAddExtra(draft); setDraft(''); }}
+      >
+        <input
+          value={draft}
+          onChange={e => setDraft(e.target.value)}
+          placeholder={t.addItemPlaceholder}
+          aria-label={t.addItemPlaceholder}
+          enterKeyHint="done"
+        />
+        <button type="submit" className={styles.secondary} disabled={!draft.trim()}>{t.add}</button>
+      </form>
+
+      {items.length === 0 && list.entries.length === 0 ? (
         <p className={styles.empty}>{t.shoppingEmpty}</p>
       ) : (
         <>
-          <p style={{ opacity: 0.6, fontSize: '0.85rem', margin: '0 0 0.5rem' }}>{t.shoppingFrom(list.entries.length)}</p>
-          <div className={styles.chips}>
-            {list.entries.map(entry => (
-              <span key={entry.key} className={styles.chip}>
-                {entry.title}{entry.factor !== 1 && ` ×${formatAmount(entry.factor, lang)}`}
-                <button
-                  type="button"
-                  onClick={() => onRemoveRecipe(entry.key)}
-                  aria-label={`${t.removeFromList}: ${entry.title}`}
-                  title={t.removeFromList}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-          </div>
+          {list.entries.length > 0 && (
+            <>
+              <p style={{ opacity: 0.6, fontSize: '0.85rem', margin: '0 0 0.5rem' }}>{t.shoppingFrom(list.entries.length)}</p>
+              <div className={styles.chips}>
+                {list.entries.map(entry => (
+                  <span key={entry.key} className={styles.chip}>
+                    {entry.title}{entry.factor !== 1 && ` ×${formatAmount(entry.factor, lang)}`}
+                    <button
+                      type="button"
+                      onClick={() => onRemoveRecipe(entry.key)}
+                      aria-label={`${t.removeFromList}: ${entry.title}`}
+                      title={t.removeFromList}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </>
+          )}
 
-          <ul className={styles.items}>
-            {ordered.map(item => {
-              const done = list.checked.includes(item.key);
-              return (
-                <li key={item.key}>
-                  <label className={`${styles.item} ${done ? styles.done : ''}`}>
-                    <input type="checkbox" checked={done} onChange={() => onToggle(item.key)} />
-                    <span className={styles.itemText}>
-                      <span className={styles.itemName}>
-                        {item.amounts.length > 0 && <b>{item.amounts.join(' + ')}</b>} {item.name}
-                      </span>
-                      {list.entries.length > 1 && (
-                        <span className={styles.itemFrom}>{item.recipes.join(', ')}</span>
+          {[...sections, ...(bought.length ? [{ title: t.inTrolley, items: bought }] : [])].map(section => (
+            <section key={section.title}>
+              <h3 className={styles.aisle}>{section.title}</h3>
+              <ul className={styles.items}>
+                {section.items.map(item => {
+                  const done = list.checked.includes(item.key);
+                  return (
+                    <li key={item.key} className={styles.itemRow}>
+                      <label className={`${styles.item} ${done ? styles.done : ''}`}>
+                        <input type="checkbox" checked={done} onChange={() => onToggle(item.key)} />
+                        <span className={styles.itemText}>
+                          <span className={styles.itemName}>
+                            {item.amounts.length > 0 && <b>{item.amounts.join(' + ')}</b>} {item.name}
+                          </span>
+                          {list.entries.length > 1 && item.recipes.length > 0 && (
+                            <span className={styles.itemFrom}>{item.recipes.join(', ')}</span>
+                          )}
+                        </span>
+                      </label>
+                      {item.extra && (
+                        <button
+                          type="button"
+                          className={styles.removeRow}
+                          onClick={() => onRemoveExtra(item.key)}
+                          aria-label={`${t.removeFromList}: ${item.name}`}
+                        >
+                          ×
+                        </button>
                       )}
-                    </span>
-                  </label>
-                </li>
-              );
-            })}
-          </ul>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
         </>
       )}
     </div>

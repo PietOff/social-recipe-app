@@ -201,8 +201,15 @@ export function toFirestoreDoc(uid: string, recipe: Recipe) {
   };
 }
 
+/** Without a connection Firestore's setDoc never settles: it neither saves nor
+ *  fails. Failing here lets the caller queue the recipe or say so. */
+function requireConnection(): void {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error('offline');
+}
+
 /** Upserts a recipe under its deterministic ID. Returns the recipe with `id` set. */
 export async function saveRecipeToCloud(uid: string, recipe: Recipe): Promise<Recipe> {
+  requireConnection();
   const id = await recipeDocId(uid, recipe);
   const data = toFirestoreDoc(uid, recipe);
   await setDoc(doc(db, 'recipes', id), data);
@@ -216,6 +223,7 @@ export async function saveRecipeToCloud(uid: string, recipe: Recipe): Promise<Re
  */
 export async function updateRecipeInCloud(uid: string, recipe: Recipe): Promise<Recipe> {
   if (!recipe.id) return saveRecipeToCloud(uid, recipe);
+  requireConnection();
   const data = toFirestoreDoc(uid, recipe);
   await setDoc(doc(db, 'recipes', recipe.id), data);
   return { ...recipe, created_at: data.created_at };

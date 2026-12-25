@@ -205,6 +205,49 @@
   accent-color: #FF6B35;
 }
 
+.aisle {
+  margin: 1.25rem 0 0.5rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #FF8E53;
+}
+
+.itemRow {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.itemRow .item {
+  flex: 1;
+  min-width: 0;
+}
+
+.addItem {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.addItem input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  color: #fff;
+  font: inherit;
+  /* Below 16px iOS zooms in on focus. */
+  font-size: 16px;
+  padding: 0 0.85rem;
+}
+
+.secondary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .itemText {
   display: flex;
   flex-direction: column;
