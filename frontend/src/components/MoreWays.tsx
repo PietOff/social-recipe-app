@@ -3,6 +3,7 @@ import { useLang } from '../lib/i18n';
 import { CollectionVideo } from '../hooks/useCollectionImport';
 import { clipperBookmark, readExport, readPasted, RECIPE_SITES } from '../lib/paste';
 import { PICKS } from '../lib/picks';
+import ScanRecipe from './ScanRecipe';
 import pageStyles from '../app/page.module.css';
 import extras from './extras.module.css';
 import styles from './more.module.css';
@@ -12,12 +13,13 @@ interface Props {
   onLink: (url: string) => void;
   onLinks: (items: CollectionVideo[], title: string) => void;
   onText: (text: string) => void;
+  onScan: (photos: File[]) => void;
   /** Importing several at once saves to the account, so it needs one. */
   signedIn: boolean;
 }
 
 /** Other ways to add a recipe than one link: text, many links, or browsing. */
-export default function MoreWays({ busy, onLink, onLinks, onText, signedIn }: Props) {
+export default function MoreWays({ busy, onLink, onLinks, onText, onScan, signedIn }: Props) {
   const { t } = useLang();
   const [text, setText] = useState('');
   const [query, setQuery] = useState('');
@@ -52,6 +54,8 @@ export default function MoreWays({ busy, onLink, onLinks, onText, signedIn }: Pr
 
   return (
     <div className={styles.ways}>
+      <ScanRecipe busy={busy} onScan={onScan} />
+
       <details>
         <summary>⭐ {t.picksTitle}</summary>
         <div>

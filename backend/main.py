@@ -2347,6 +2347,107 @@ def create_recipe(request: CreateRecipeRequest, _rl: None = Depends(rate_limit))
     return recipe_data
 
 
+MAX_SCAN_IMAGES = 4
+MAX_SCAN_BYTES = 6_000_000  # all pages together, decoded
+
+
+class ScanRequest(BaseModel):
+    # JPEG, PNG or WebP pages in reading order, base64 without the data: prefix.
+    images: List[str]
+    language: str = "en"
+
+
+def _scan_prompt(language: str) -> str:
+    return f"""
+        The images are photos of recipes on paper: handwritten, printed, or cut from a magazine. Several images are pages in reading order. Read them carefully and return every recipe on them.
+
+        RULES:
+        1. Be faithful to the paper. Never add, drop or "improve" an ingredient or a step, and never guess an amount: if none is written, leave "amount" empty.
+        2. METRIC units (ml, l, g, kg); convert cups, ounces and pounds, and old Dutch measures: "ons" = 100 g, "pond" = 500 g, "half pond" = 250 g. Keep spoons as "tsp" and "tbsp" ("theelepel"/"tl" = tsp, "eetlepel"/"el" = tbsp) and keep "kopje", "scheut", "snufje" as written. For a plain count leave "unit" empty; never use "piece" or "stuk".
+        3. Group ingredients by component only when the paper does. Default group is "Main".
+        4. Use the whole recipe: follow it across pages and columns. Ignore other text, page numbers and crossed-out words.
+        5. Tags: assign ALL that apply from:
+           - Meal: "Breakfast" "Brunch" "Lunch" "Dinner" "Snack" "Dessert" "Appetizer" "Drink"
+           - Dish: "Airfryer" "BBQ" "Slow Cooker" "Pasta" "Pizza" "Burger" "Sandwich" "Wrap" "Tacos" "Salad" "Bowl" "Soup" "Stew" "Curry" "Rice" "Meat" "Fish" "Chicken" "Vegetarian" "Vegan" "Low-Carb" "High-Protein" "Smoothie" "Cocktail" "Sauce" "Side"
+           - Extra: "Healthy" "Quick" "Spicy" "Traditional" "One-Pan" etc. if clearly applicable
+        {_language_rule(language)}
+        7. "unclear": the words or amounts you could not read with certainty, as you read them, with a few words around them. Empty when everything was clear.
+        8. If there is no recipe on the images, return {{"recipes": []}}.
+
+        Return ONLY a valid JSON object:
+        {{"recipes": [{{
+            "title": "string", "description": "string (one sentence; empty if the paper says nothing about the dish)",
+            "ingredients": [{{"item": "string", "amount": "string", "unit": "string", "group": "string"}}],
+            "instructions": ["string"],
+            "prep_time": "string or empty", "cook_time": "string or empty", "servings": "string or empty",
+            "tags": ["string"], "unclear": ["string"]
+        }}]}}
+        """
+
+
+def _image_type(data: bytes) -> Optional[str]:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _read_scans(pages: list, prompt: str) -> dict:
+    """The better model first: handwriting is where the light one slips."""
+    client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+    contents = [prompt, *(types.Part.from_bytes(data=d, mime_type=m) for d, m in pages)]
+    last: Optional[Exception] = None
+    for model in dict.fromkeys([GEMINI_VIDEO_MODEL, GEMINI_MODEL]):
+        try:
+            response = client.models.generate_content(
+                model=model, contents=contents,
+                config=types.GenerateContentConfig(temperature=0, response_mime_type="application/json"),
+            )
+            return json.loads(extract_json_object(response.text or "") or "")
+        except Exception as e:
+            last = e
+            logger.warning(f"Scan with {model} failed: {type(e).__name__}: {str(e)[:200]}")
+    raise_if_quota(last)
+    raise HTTPException(status_code=503, detail="The recipe AI is unavailable right now. Please try again in a moment.")
+
+
+@app.post("/scan-recipe")
+def scan_recipe(request: ScanRequest, _rl: None = Depends(rate_limit)):
+    """Recipes from photos of paper. The photos are read and not kept."""
+    if not os.getenv("GEMINI_API_KEY"):
+        raise HTTPException(status_code=503, detail="No LLM provider configured on the server.")
+    if not 1 <= len(request.images) <= MAX_SCAN_IMAGES:
+        raise HTTPException(status_code=422, detail=f"Send 1 to {MAX_SCAN_IMAGES} photos at a time.")
+    if sum(len(i) for i in request.images) > MAX_SCAN_BYTES * 4 // 3 + 16:
+        raise HTTPException(status_code=413, detail="These photos are too large.")
+    pages = []
+    for image in request.images:
+        try:
+            data = base64.b64decode(image, validate=True)
+        except ValueError:
+            data = b""
+        kind = _image_type(data)
+        if not kind:
+            raise HTTPException(status_code=422, detail="This file is not a photo the app can read.")
+        pages.append((data, kind))
+
+    found = _read_scans(pages, _scan_prompt(request.language)).get("recipes")
+    # Handwritten recipes often list only the ingredients; those count too.
+    recipes = [r for r in (found if isinstance(found, list) else []) if isinstance(r, dict) and r.get("ingredients")]
+    if not recipes:
+        raise HTTPException(status_code=422, detail="No recipe found in this photo. Try again closer, in good light.")
+    for r in recipes:
+        r["video_id"] = r["source_url"] = r["image_url"] = None
+        r["title"] = r.get("title") or ("Recept" if normalize_language(request.language) == "nl" else "Recipe")
+        r["instructions"] = r.get("instructions") or []
+        r["language"] = normalize_language(request.language)
+        r["unclear"] = [str(u)[:120] for u in (r.get("unclear") if isinstance(r.get("unclear"), list) else [])][:12]
+    return {"recipes": recipes}
+
+
 @app.post("/extract-recipe")
 def extract_recipe(request: ExtractRequest, _rl: None = Depends(rate_limit)):
     if not is_platform_url(request.url) and website.is_web_url(request.url):

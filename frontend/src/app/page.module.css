@@ -1558,3 +1558,14 @@
   text-decoration: underline;
   cursor: pointer;
 }
+
+/* Something to look at in a recipe that was just added. */
+.checkNote {
+  margin: 0 0 0.75rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 10px;
+  background: rgba(255, 193, 7, 0.12);
+  font-size: 0.9rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}

@@ -65,7 +65,10 @@ import { MOOD_CHIPS, recommendFromCookbook, Suggestion } from '../lib/recommend'
 import { hasLabel, labelValues } from '../lib/labels';
 import { cuisineCategories, cuisineOf, extraFilters, Meal, mealCategories } from '../lib/categories';
 import { Clip, readClip, readClipList } from '../lib/paste';
+import { findDouble } from '../lib/doubles';
+import { toPage } from '../lib/scan';
 import MoreWays from '../components/MoreWays';
+import DoublesView from '../components/DoublesView';
 import CategoryPicker from '../components/CategoryPicker';
 import { exportRecipesToPdf } from '../lib/printExport';
 import { getStrings, labelText, preferredLang, useLang } from '../lib/i18n';
@@ -114,6 +117,11 @@ function HomeContent() {
   // The recipe that was just saved by itself, so that can be undone.
   const [creating, setCreating] = useState(false);
   const [autoSaved, setAutoSaved] = useState<Recipe | null>(null);
+  /** A saved recipe that the one just saved looks like. */
+  const [autoSavedDouble, setAutoSavedDouble] = useState<Recipe | null>(null);
+  /** Words of a scanned recipe the AI could not read with certainty. */
+  const [unclear, setUnclear] = useState<{ of: Recipe; words: string[] } | null>(null);
+  const [showDoubles, setShowDoubles] = useState(false);
   const savedRecipesRef = React.useRef<Recipe[]>([]);
 
   // Collection import state
@@ -615,6 +623,7 @@ function HomeContent() {
 
     await auth.authStateReady();
     const uid = auth.currentUser?.uid;
+    setAutoSavedDouble(findDouble(kept, savedRecipesRef.current));
     setSavedRecipes(add);
     setAutoSaved(kept);
     if (!uid) {
@@ -776,6 +785,36 @@ function HomeContent() {
     }
   };
 
+  /** Photos of recipes on paper. One page can hold several recipes. */
+  const scanRecipe = async (photos: File[]) => {
+    setError(null);
+    setLoading(true);
+    try {
+      let images: string[];
+      try {
+        images = await Promise.all(photos.map(p => toPage(p, photos.length)));
+      } catch {
+        throw new Error(t.scanUnreadable);
+      }
+      await wakeBackend();
+      const { recipes } = await apiPost<{ recipes: Array<Recipe & { unclear?: string[] }> }>('/scan-recipe', { images, language: lang });
+      for (const { unclear: words, ...found } of recipes) {
+        await showAndSave(found);
+        setUnclear(words?.length ? { of: found, words } : null);
+        await new Promise(resolve => setTimeout(resolve, 50)); // lets the cookbook take it in before the next
+      }
+      if (recipes.length > 1) {
+        setRecipe(null);
+        setView('cookbook');
+      }
+      window.scrollTo({ top: 0 });
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   /** A list of links goes through the same screen as a TikTok collection. */
   const reviewLinks = (items: CollectionVideo[], title: string) => {
     const failedNow = loadFailedImportIds();
@@ -826,31 +865,33 @@ function HomeContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleDelete = async () => {
-    if (!recipe) return;
-    if (confirm(t.confirmDelete)) {
-      const removed = savedRecipes.find(r => isSameRecipe(r, recipe)) ?? recipe;
-      const updated = savedRecipes.filter(r => !isSameRecipe(r, recipe));
-      setSavedRecipes(updated);
-      forgetImported(removed);
-      setRecipe(null);
-      setView('cookbook');
+  const removeRecipe = async (target: Recipe) => {
+    const removed = savedRecipes.find(r => isSameRecipe(r, target)) ?? target;
+    const updated = savedRecipes.filter(r => !isSameRecipe(r, target));
+    setSavedRecipes(updated);
+    forgetImported(removed);
 
-      if (user) {
-        if (removed.id) {
-          try {
-            await deleteDoc(doc(db, 'recipes', removed.id));
-          } catch (e) {
-            console.error('Firestore delete failed', e);
-            restoreAfterFailedDelete(removed);
-            return;
-          }
+    if (user) {
+      if (removed.id) {
+        try {
+          await deleteDoc(doc(db, 'recipes', removed.id));
+        } catch (e) {
+          console.error('Firestore delete failed', e);
+          restoreAfterFailedDelete(removed);
+          return;
         }
-        localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(updated));
-      } else {
-        localStorage.setItem('chefSocial_cookbook', JSON.stringify(updated));
       }
+      localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(updated));
+    } else {
+      localStorage.setItem('chefSocial_cookbook', JSON.stringify(updated));
     }
+  };
+
+  const handleDelete = async () => {
+    if (!recipe || !confirm(t.confirmDelete)) return;
+    setRecipe(null);
+    setView('cookbook');
+    await removeRecipe(recipe);
   };
 
   // --- Portions: target servings, or a multiplier when the recipe has no count.
@@ -1640,6 +1681,7 @@ function HomeContent() {
                   onLink={link => { setUrl(link); void extractLink(link); }}
                   onLinks={reviewLinks}
                   onText={text => void extractText({ text })}
+                  onScan={photos => void scanRecipe(photos)}
                 />
               )}
 
@@ -1830,6 +1872,12 @@ function HomeContent() {
                         <button type="button" onClick={() => { setAutoSaved(null); void saveRecipe(recipe); }}>{t.undo}</button>
                       )}
                     </p>
+                  )}
+                  {!editing && autoSaved && autoSavedDouble && isSameRecipe(autoSaved, recipe) && savedRecipes.some(r => isSameRecipe(r, autoSavedDouble)) && (
+                    <p className={styles.checkNote} role="status">{t.looksLike(autoSavedDouble.title)}</p>
+                  )}
+                  {!editing && unclear && unclear.of.title === recipe.title && (
+                    <p className={styles.checkNote} role="status">{t.scanUnclear} <b>{unclear.words.join(' · ')}</b></p>
                   )}
                   {editing ? (
                     <RecipeEditor recipe={shownRecipe ?? recipe} onSave={handleSaveEdit} onCancel={() => setEditing(false)} />
@@ -2321,6 +2369,12 @@ function HomeContent() {
                     </button>
                   </div>
                 </div>
+              )}
+
+              {savedRecipes.length > 1 && !selectMode && !searchQuery.trim() && (
+                showDoubles
+                  ? <DoublesView recipes={savedRecipes} onOpen={r => openRecipe(r, 'cookbook')} onRemove={r => void removeRecipe(r)} onClose={() => setShowDoubles(false)} />
+                  : <button type="button" className={styles.textButton} style={{ alignSelf: 'flex-start', minHeight: 44, marginBottom: '0.75rem' }} onClick={() => setShowDoubles(true)}>🧹 {t.doubles}</button>
               )}
 
               {savedRecipes.length > 0 && (
