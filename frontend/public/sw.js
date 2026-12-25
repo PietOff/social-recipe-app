@@ -4,12 +4,13 @@
  * - The app page: from the network, and from the last copy when there is no
  *   connection or it takes longer than 4 seconds.
  * - Scripts, styles and fonts: from the cache; their names change per release.
- * - Recipe photos: from the network, and the last copy without a connection.
+ * - Recipe photos: from the cache once seen; a video's cover does not change.
+ *   YouTube's come from another host, so those are tried online first.
  *
  * Everything else (the backend, Firestore, sign-in) is left alone.
  */
 const APP = 'chefsocial-app-v1';
-const PHOTOS = 'chefsocial-photos-v1';
+const PHOTOS = 'chefsocial-photos-v2';
 const MAX_PHOTOS = 500;
 const PAGE_TIMEOUT_MS = 4000;
 
@@ -71,6 +72,8 @@ async function asset(request) {
 
 async function photo(event) {
   const cache = await caches.open(PHOTOS);
+  const known = await cache.match(event.request);
+  if (known && known.ok) return known;
   try {
     const response = await fetch(event.request);
     // Photos come from another host, so the status cannot be read (opaque).
@@ -84,8 +87,7 @@ async function photo(event) {
     }
     return response;
   } catch (e) {
-    const cached = await cache.match(event.request);
-    if (cached) return cached;
+    if (known) return known;
     throw e;
   }
 }

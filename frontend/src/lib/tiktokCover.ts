@@ -1,18 +1,19 @@
 /**
- * Finding the cover image of a TikTok video from its id.
+ * The cover image of a TikTok video, from its id.
  *
- * The backend on Render used to do this, but TikTok's oEmbed stopped
- * returning thumbnail_url and its embed page answers Render's addresses with
- * 429. Vercel's servers still get the embed page, so the thumbnail route runs
- * here. Pure helpers live in this file so they can be tested.
+ * TikTok keeps moving this. oEmbed lost its thumbnail_url in October 2026 and
+ * the embed page lost its covers in December, so the cover now comes from the
+ * data in the normal video page, which works without the author's name. The
+ * thumbnail route keeps the image itself, so a next change on TikTok's side
+ * only affects videos nobody has opened yet.
  */
 
 export const TIKTOK_ID_RE = /^\d{5,32}$/;
 export const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
-const STATE_RE = /<script id="__FRONTITY_CONNECT_STATE__"[^>]*>([\s\S]*?)<\/script>/;
+const STATE_RE = /<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/;
 
-/** Only images on TikTok's own CDN are redirected to. */
+/** Only images on TikTok's own CDN are fetched. */
 export function isTikTokCdn(url: unknown): url is string {
   if (typeof url !== 'string') return false;
   try {
@@ -23,59 +24,58 @@ export function isTikTokCdn(url: unknown): url is string {
   }
 }
 
-/** The video's cover from an embed page (/embed/v2/<id>), not the author's avatar. */
-export function coverFromEmbedPage(page: string): string | null {
+/**
+ * - found: the cover
+ * - gone: TikTok answered that this video does not exist (any more)
+ * - unavailable: refused or unreadable; worth trying again later
+ */
+export type Cover = { status: 'found'; url: string } | { status: 'gone' } | { status: 'unavailable' };
+
+interface Detail {
+  statusCode?: number;
+  itemInfo?: { itemStruct?: {
+    video?: { cover?: string; originCover?: string; zoomCover?: Record<string, string> };
+    imagePost?: { cover?: { imageURL?: { urlList?: string[] } } };
+  } };
+}
+
+/** "Item doesn't exist", removed, private or not visible. */
+const GONE = new Set([10204, 10215, 10216, 10217, 10222]);
+
+export function coverFromVideoPage(page: string): Cover {
   const m = STATE_RE.exec(page || '');
-  if (!m) return null;
-  let state: unknown;
+  if (!m) return { status: 'unavailable' };
+  let detail: Detail | undefined;
   try {
-    state = JSON.parse(m[1]);
+    detail = JSON.parse(m[1])?.__DEFAULT_SCOPE__?.['webapp.video-detail'];
   } catch {
-    return null;
+    return { status: 'unavailable' };
   }
-  const data = (state as { source?: { data?: Record<string, unknown> } })?.source?.data;
-  if (!data || typeof data !== 'object') return null;
-  for (const entry of Object.values(data)) {
-    const infos = (entry as { videoData?: { itemInfos?: Record<string, unknown> } })?.videoData?.itemInfos;
-    if (!infos) continue;
-    for (const key of ['covers', 'coversOrigin', 'coversDynamic']) {
-      const list = infos[key];
-      if (Array.isArray(list)) {
-        const url = list.find(isTikTokCdn);
-        if (url) return url;
-      }
-    }
-  }
-  return null;
+  const item = detail?.itemInfo?.itemStruct;
+  // 480 wide is sharp on a phone at a fraction of the full size.
+  const url = [
+    item?.video?.zoomCover?.['480'],
+    item?.video?.cover,
+    item?.video?.originCover,
+    ...(item?.imagePost?.cover?.imageURL?.urlList ?? []),
+  ].find(isTikTokCdn);
+  if (url) return { status: 'found', url };
+  return { status: detail?.statusCode !== undefined && GONE.has(detail.statusCode) ? 'gone' : 'unavailable' };
 }
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
 
-export async function resolveTikTokCover(
-  videoId: string,
-  fetcher: typeof fetch = fetch,
-): Promise<string | null> {
+export async function resolveTikTokCover(videoId: string, fetcher: typeof fetch = fetch): Promise<Cover> {
   try {
-    const res = await fetcher(
-      `https://www.tiktok.com/oembed?url=${encodeURIComponent(`https://www.tiktok.com/@_/video/${videoId}`)}`,
-      { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(6000) },
-    );
-    if (res.ok) {
-      const url = ((await res.json()) as { thumbnail_url?: unknown }).thumbnail_url;
-      if (isTikTokCdn(url)) return url;
-    }
-  } catch {
-    // fall through to the embed page
-  }
-  try {
-    const res = await fetcher(`https://www.tiktok.com/embed/v2/${videoId}`, {
+    const res = await fetcher(`https://www.tiktok.com/@_/video/${videoId}`, {
       headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en' },
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(9000),
+      cache: 'no-store',
     });
-    if (res.ok) return coverFromEmbedPage(await res.text());
+    if (res.ok) return coverFromVideoPage(await res.text());
   } catch {
-    // no cover
+    // refused or too slow
   }
-  return null;
+  return { status: 'unavailable' };
 }
