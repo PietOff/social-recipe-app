@@ -122,6 +122,10 @@ def assert_supported_url(url: str) -> str:
             status_code=400,
             detail="Unsupported URL. Paste a TikTok, Instagram or YouTube link, or a link to a recipe page.",
         )
+    # A YouTube link that names its video needs no resolving. Following it would
+    # go wrong: YouTube sends servers on to a google.com robot check.
+    if _hostname(url).endswith(("youtube.com", "youtu.be")) and YOUTUBE_VIDEO_ID_RE.search(url):
+        return url
     resolved = resolve_redirects(url)
     if not _host_allowed(resolved):
         raise HTTPException(status_code=400, detail="URL redirected to an unsupported destination.")
@@ -748,6 +752,46 @@ def youtube_page_extract(url: str) -> dict:
     return out
 
 
+YOUTUBE_GEMINI_MAX_SECONDS = 25 * 60
+
+
+def youtube_recipe_via_gemini(url: str) -> str:
+    """The recipe in a public YouTube video as text, or "" when there is none.
+
+    YouTube answers servers with a robot check more and more often, which hides
+    the description and captions. Gemini takes public YouTube links directly and
+    watches the video, so it also gets what is only said or shown on screen.
+    """
+    api_key = os.getenv("GEMINI_API_KEY")
+    vid = video_id_from_url(url)
+    if not api_key or not vid:
+        return ""
+    try:
+        response = genai.Client(api_key=api_key).models.generate_content(
+            model=GEMINI_MODEL,
+            contents=types.Content(role="user", parts=[
+                types.Part(
+                    file_data=types.FileData(file_uri=f"https://www.youtube.com/watch?v={vid}"),
+                    video_metadata=types.VideoMetadata(end_offset=f"{YOUTUBE_GEMINI_MAX_SECONDS}s"),
+                ),
+                types.Part(text=(
+                    "Write down the recipe made in this cooking video: the dish, servings, every ingredient with "
+                    "the amount that is said or shown, and the steps in order with times and temperatures. "
+                    "Use only what the video says or shows. Leave an amount out when it is not given; never guess one. "
+                    "If no recipe is made in this video, answer only: NO RECIPE")),
+            ]),
+            config=types.GenerateContentConfig(
+                temperature=0, media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW),
+        )
+    except Exception as e:
+        raise_if_quota(e)
+        logger.warning(f"Gemini could not watch {url}: {e}")
+        return ""
+    text = (response.text or "").strip()
+    logger.info(f"Gemini watched {url}: {len(text)} chars")
+    return "" if text.upper().startswith("NO RECIPE") else text
+
+
 def resolve_redirects(url: str) -> str:
     """
     Expands short URLs (like vm.tiktok.com) to their full canonical form.
@@ -813,6 +857,10 @@ def get_video_data(url: str, extract_audio: bool = False):
             logger.info(f"YouTube page path: desc={len(page['desc'])} chars, "
                         f"subtitles={len(page['subtitles'])} chars")
             return combined, page["thumbnail"], None
+        watched = youtube_recipe_via_gemini(url)
+        if watched:
+            vid = video_id_from_url(url)
+            return f"[RECIPE AS SHOWN IN THE VIDEO]:\n{watched}", f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", None
 
     # Instagram primary path: full caption from the login-free embed page.
     # The normal post page is behind a login wall for server IPs, which
@@ -2220,6 +2268,14 @@ def extract_recipe(request: ExtractRequest, _rl: None = Depends(rate_limit)):
     # here whenever the text merely *looked* long enough, so audio and video
     # were never consulted. Escalation is now driven by the parse result.
     logger.info(f"No recipe from caption/subtitles for {safe_url}; escalating to audio")
+
+    # YouTube: the description had no recipe in it, but the video may.
+    if _is_youtube(safe_url) and "[RECIPE AS SHOWN IN THE VIDEO]" not in raw_text:
+        watched = youtube_recipe_via_gemini(safe_url)
+        if watched:
+            recipe_data = parse_with_llm(f"{raw_text}\n\n[RECIPE AS SHOWN IN THE VIDEO]:\n{watched}", "", request.language)
+            if recipe_has_content(recipe_data):
+                return finalize(recipe_data, thumbnail_url, "gemini video")
 
     # --- STAGE 2: audio transcript via Whisper ---
     transcript = ""
