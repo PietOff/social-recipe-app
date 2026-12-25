@@ -13,6 +13,8 @@ const NL_ERRORS: Array<[RegExp, string | ((m: RegExpMatchArray) => string)]> = [
   [/^This link is not a web page/i, 'Deze link is geen webpagina met een recept.'],
   [/redirects too many times/i, 'Deze link verwijst te vaak door.'],
   [/^No recipe found in this text/i, 'In deze tekst is geen recept gevonden. Kopieer ook de ingrediënten en de stappen.'],
+  [/^This recipe is for members/i, 'Dit recept is alleen voor leden van de website. Open het in Safari waar je bent ingelogd en gebruik de ChefSocial-bladwijzer.'],
+  [/^Could not make a recipe from this/i, 'Hier kon geen recept van worden gemaakt. Noem een gerecht, een smaak of ingrediënten.'],
   [/^This text is too short/i, 'Deze tekst is te kort voor een recept.'],
   [/^YouTube does not let our server/i, 'YouTube laat onze server deze video nu niet lezen. Probeer het later opnieuw, of plak de recepttekst.'],
   [/^No recipe found on this page/i, 'Op deze pagina is geen recept gevonden.'],

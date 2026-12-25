@@ -401,6 +401,17 @@ def _structured(page: str) -> Optional[dict]:
     return None
 
 
+MEMBERS_ONLY = ("This recipe is for members of the website. Open it in Safari where you are signed in "
+                "and use the ChefSocial bookmark.")
+
+
+def _members_only(recipe: Optional[dict]) -> bool:
+    """The site marks the recipe as paid (schema.org isAccessibleForFree). The
+    data can still be in the page, but it is not ours to hand out: a subscriber
+    saves it from their own signed-in browser instead."""
+    return str((recipe or {}).get("isAccessibleForFree", "")).strip().lower() in ("false", "http://schema.org/false", "https://schema.org/false")
+
+
 def extract_website(url: str, session: Optional[requests.Session] = None) -> dict:
     """Fetches a recipe page. Returns {raw_text, image, final_url, structured}."""
     blocked: Optional[WebsiteError] = None
@@ -411,11 +422,15 @@ def extract_website(url: str, session: Optional[requests.Session] = None) -> dic
             raise
         blocked, final_url, page = e, url, ""
     recipe = _structured(page)
+    if _members_only(recipe):
+        raise WebsiteError(MEMBERS_ONLY, 403)
     if not recipe:
         logger.info(f"No structured recipe in direct fetch of {final_url} "
                     f"({'blocked' if blocked else f'{len(page)} chars, title {page_title(page)!r}'}); trying reader")
         alt = fetch_via_reader(final_url)
         alt_recipe = _structured(alt or "")
+        if _members_only(alt_recipe):
+            raise WebsiteError(MEMBERS_ONLY, 403)
         if alt_recipe:
             page, recipe = alt, alt_recipe
         elif blocked:

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useLang } from '../lib/i18n';
 import { CollectionVideo } from '../hooks/useCollectionImport';
 import { clipperBookmark, readExport, readPasted, RECIPE_SITES } from '../lib/paste';
+import { PICKS } from '../lib/picks';
 import pageStyles from '../app/page.module.css';
 import extras from './extras.module.css';
 import styles from './more.module.css';
@@ -51,6 +52,19 @@ export default function MoreWays({ busy, onLink, onLinks, onText, signedIn }: Pr
 
   return (
     <div className={styles.ways}>
+      <details>
+        <summary>⭐ {t.picksTitle}</summary>
+        <div>
+          <p>{t.picksHelp}</p>
+          <div className={styles.sites}>
+            {PICKS.map(({ site, items }) => (
+              <button key={site} type="button" className={pageStyles.filterChip} disabled={busy} onClick={() => bulk(items, site)}>{site} ({items.length})</button>
+            ))}
+          </div>
+          {message && <p role="status">{message}</p>}
+        </div>
+      </details>
+
       <details>
         <summary>📋 {t.pasteTitle}</summary>
         <form onSubmit={submit}>

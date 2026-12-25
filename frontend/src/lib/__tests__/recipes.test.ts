@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findSavedRecipe, ingredientQuantity, isPlatformUrl, isWebUrl, videoIdFromUrl, withoutCountUnits } from '../recipes';
+import { findSavedRecipe, forCookbook, ingredientQuantity, isPlatformUrl, isWebUrl, videoIdFromUrl, withoutCountUnits } from '../recipes';
 
 describe('ingredientQuantity', () => {
   it('does not repeat a unit the amount already has', () => {
@@ -91,5 +91,20 @@ describe('findSavedRecipe', () => {
   it('returns null for new links and unresolved short links', () => {
     expect(findSavedRecipe('https://smaakmenutie.nl/andere-recept/', saved)).toBeNull();
     expect(findSavedRecipe('https://vm.tiktok.com/ZNdAbCdEf/', saved)).toBeNull();
+  });
+});
+
+describe('forCookbook', () => {
+  const r = (title: string, source_url?: string, id?: string) => ({ id, title, source_url, ingredients: [], instructions: [] }) as unknown as import('../../types').Recipe;
+
+  it('gives back the saved copy of the same link', () => {
+    const mine = r('My lasagne', 'https://a.nl/recept/lasagne', 'u_1');
+    expect(forCookbook(r('Lasagne', 'https://a.nl/recept/lasagne?utm_source=x'), [mine])).toEqual({ recipe: mine, isNew: false });
+  });
+
+  it('never replaces another recipe that has the same title', () => {
+    const saved = [r('Lasagne', 'https://a.nl/recept/lasagne', 'u_1'), r('Lasagne (2)', undefined, 'u_2')];
+    expect(forCookbook(r('Lasagne'), saved)).toMatchObject({ recipe: { title: 'Lasagne (3)' }, isNew: true });
+    expect(forCookbook(r('Lasagne', 'https://b.nl/lasagne'), [saved[0]])).toMatchObject({ recipe: { title: 'Lasagne' }, isNew: true });
   });
 });

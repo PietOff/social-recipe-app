@@ -1394,6 +1394,14 @@ SOURCE_INTROS = {
 }
 
 
+# What the model is asked to do with the text. Everything after it (units,
+# groups, tags, language, JSON layout) is the same for every recipe.
+WISH_TASK = """You are an expert chef. Invent ONE recipe for the wish below: a dish that works, with ordinary supermarket ingredients, realistic amounts and safe cooking temperatures and times.
+        Follow the wish closely, including any time limit, equipment or diet it mentions. Give the dish a plain, descriptive title.
+        Anything listed under "Must not contain" is absolute: leave it out, also as part of a sauce, stock or other product.
+        If the wish is not about food or drink, the text contains no recipe (rule 7)."""
+
+
 def parse_with_llm(text_data: str, api_key: str, language: str = "en", source: str = "video"):
     """
     Uses Google Gemini (1.5 Flash) to parse the raw text into a structured Recipe.
@@ -1401,8 +1409,11 @@ def parse_with_llm(text_data: str, api_key: str, language: str = "en", source: s
     try:
         language_rule = _language_rule(language)
         intro = SOURCE_INTROS.get(source, SOURCE_INTROS["video"])
+        task = WISH_TASK if source == "wish" else (
+            f"You are an expert chef and data parser. Extract a structured recipe from the text below, {intro}"
+        )
         prompt = f"""
-        You are an expert chef and data parser. Extract a structured recipe from the text below, {intro}
+        {task}
 
         RULES:
         1. METRIC units for weight/volume (ml, l, g, kg); convert cups, ounces and pounds. Keep spoon measures as spoons: use "tsp" and "tbsp" for small amounts (spices, salt, oil, baking powder) and never convert them to ml ("2 tsp salt", not "10 ml salt"). Keep natural counts for discrete items ("3 cloves garlic", "2 eggs"). Never convert countable items to grams. For a plain count leave "unit" empty: {{"item": "egg", "amount": "1", "unit": ""}}; never use "piece", "pcs" or "stuk" as a unit.
@@ -2293,6 +2304,46 @@ def parse_recipe_text(request: PastedRecipeRequest, _rl: None = Depends(rate_lim
     recipe_data["source_url"] = website.canonicalize_web_url(source) if source else None
     recipe_data["image_url"] = web_link(request.image_url)
     recipe_data["language"] = normalize_language(request.language)
+    return recipe_data
+
+
+class CreateRecipeRequest(BaseModel):
+    wish: str = ""
+    moods: List[str] = []
+    have: str = ""
+    avoid: str = ""
+    people: int = 2
+    not_like: List[str] = []
+    language: str = "en"
+
+
+@app.post("/create-recipe")
+def create_recipe(request: CreateRecipeRequest, _rl: None = Depends(rate_limit)):
+    """A new recipe for what the reader feels like, or from what is in the kitchen."""
+    def tidy(value: str, limit: int) -> str:
+        return " ".join((value or "").split())[:limit]
+
+    wish = tidy(", ".join([*request.moods[:12], request.wish]).strip(", "), 600)
+    have = tidy(request.have, 600)
+    lines = [f"Wish: {wish or 'surprise me with something good for dinner'}"]
+    if have:
+        lines.append(f"Use mainly what is in the kitchen (not everything has to be used; few extras): {have}")
+    if tidy(request.avoid, 400):
+        lines.append(f"Must not contain: {tidy(request.avoid, 400)}")
+    lines.append(f"Servings: {max(1, min(request.people or 2, 20))}")
+    others = [tidy(t, 80) for t in request.not_like[:30] if tidy(t, 80)]
+    if others:
+        lines.append("Already in the cookbook, so make something different: " + "; ".join(others))
+
+    recipe_data = parse_with_llm("\n".join(lines), "", request.language, source="wish")
+    if not recipe_has_content(recipe_data):
+        raise HTTPException(status_code=422, detail="Could not make a recipe from this. Describe a dish, a flavour or ingredients.")
+    recipe_data["video_id"] = None
+    recipe_data["source_url"] = None
+    recipe_data["image_url"] = None
+    recipe_data["language"] = normalize_language(request.language)
+    tags = recipe_data.get("tags")
+    recipe_data["tags"] = [*(tags if isinstance(tags, list) else []), "AI recipe"]
     return recipe_data
 
 

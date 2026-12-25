@@ -22,6 +22,7 @@ type MarqueeRect = { left: number; top: number; width: number; height: number };
 import React, { useState } from 'react';
 import { Recipe } from '../types';
 import styles from './page.module.css';
+import extras from '../components/extras.module.css';
 import { auth, db } from '../firebase';
 import { 
   signInWithPopup, 
@@ -53,6 +54,7 @@ import {
   thumbnailSrc,
   withoutCountUnits,
   findSavedRecipe,
+  forCookbook,
   loadFailedImportIds,
   clearFailedImportIds,
 } from '../lib/recipes';
@@ -62,7 +64,7 @@ import { addPendingSync, flushPendingSync, loadPendingSync, mergeSynced } from '
 import { MOOD_CHIPS, recommendFromCookbook, Suggestion } from '../lib/recommend';
 import { hasLabel, labelValues } from '../lib/labels';
 import { cuisineCategories, cuisineOf, extraFilters, Meal, mealCategories } from '../lib/categories';
-import { Clip, readClip } from '../lib/paste';
+import { Clip, readClip, readClipList } from '../lib/paste';
 import MoreWays from '../components/MoreWays';
 import CategoryPicker from '../components/CategoryPicker';
 import { exportRecipesToPdf } from '../lib/printExport';
@@ -86,7 +88,7 @@ import RecipeEditor from '../components/RecipeEditor';
 import ShoppingListView from '../components/ShoppingListView';
 import CookingMode from '../components/CookingMode';
 import WeekPlanView, { dayLabel } from '../components/WeekPlanView';
-import { addDays, addMeal, EMPTY_PLAN, loadPlan, MealPlan, planEntries, savePlan, toDay } from '../lib/plan';
+import { addDays, addMeal, containsAvoided, EMPTY_PLAN, loadPlan, MealPlan, planEntries, savePlan, toDay } from '../lib/plan';
 import { useStateSync } from '../hooks/useStateSync';
 import { registerOffline, useOnline } from '../lib/offline';
 
@@ -109,6 +111,9 @@ function HomeContent() {
   const [error, setError] = useState<string | null>(null);
   const [recipe, setRecipe] = useState<Recipe | null>(null);
   const [savedRecipes, setSavedRecipes] = useState<Recipe[]>([]);
+  // The recipe that was just saved by itself, so that can be undone.
+  const [creating, setCreating] = useState(false);
+  const [autoSaved, setAutoSaved] = useState<Recipe | null>(null);
   const savedRecipesRef = React.useRef<Recipe[]>([]);
 
   // Collection import state
@@ -443,6 +448,7 @@ function HomeContent() {
     if (isAlreadySaved) {
       const recipeToDelete = savedRecipes.find(r => isSameRecipe(r, recipeToSave));
       const newSaved = savedRecipes.filter(r => !isSameRecipe(r, recipeToSave));
+      forgetImported(recipeToSave);
       setSavedRecipes(newSaved);
 
       if (!user) {
@@ -484,6 +490,30 @@ function HomeContent() {
       } else {
         localStorage.setItem('chefSocial_cookbook', JSON.stringify(optimistic));
       }
+    }
+  };
+
+  /** Invents a recipe for the mood, or from what is in the kitchen, and saves it. */
+  const createRecipe = async (from: 'mood' | 'pantry') => {
+    setCreating(true);
+    setSuggestError(null);
+    try {
+      await wakeBackend();
+      const made = await apiPost<Recipe>('/create-recipe', {
+        ...(from === 'mood' ? { wish: moodText.trim(), moods: [...selectedMoods] } : { have: pantryText.trim() }),
+        avoid: plan.avoid,
+        people: plan.people,
+        not_like: savedRecipesRef.current.slice(0, 30).map(r => r.title),
+        language: lang,
+      });
+      // The AI was told what to leave out; do not rely on it having listened.
+      if (containsAvoided(made, plan.avoid)) throw new Error(t.createdAvoided(plan.avoid));
+      detailsFrom.current = 'suggest';
+      await showAndSave(made, () => openAtTop('details'));
+    } catch (err: any) {
+      setSuggestError(err?.message || t.errSuggest);
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -555,8 +585,58 @@ function HomeContent() {
     }
   }, []);
 
+  /** Lets a removed recipe be picked again from a list of links. */
+  const forgetImported = (removed: Recipe) => {
+    const key = removed.video_id || videoIdFromUrl(removed.source_url) || removed.source_url;
+    if (!key) return;
+    setImportedVideoIds(prev => {
+      const next = new Set(prev);
+      next.delete(key);
+      try {
+        localStorage.setItem('chefSocial_imported_video_ids', JSON.stringify([...next]));
+      } catch { /* quota */ }
+      return next;
+    });
+  };
+
+  /**
+   * Shows a freshly fetched recipe and saves it straight away. Reads the account
+   * from Firebase rather than from state: a link shared into the app is handled
+   * by the first render, before the sign-in is known.
+   */
+  const showAndSave = async (found: Recipe, onShown?: () => void) => {
+    if (!found.ingredients?.length) { setRecipe(found); onShown?.(); return; } // nothing worth keeping
+    const { recipe: fresh, isNew } = forCookbook(found, savedRecipesRef.current);
+    setRecipe(fresh);
+    onShown?.();
+    if (!isNew) return;
+    const kept: Recipe = { ...fresh, created_at: Date.now() };
+    const add = (prev: Recipe[]) => [kept, ...prev.filter(r => !isSameRecipe(r, kept))];
+
+    await auth.authStateReady();
+    const uid = auth.currentUser?.uid;
+    setSavedRecipes(add);
+    setAutoSaved(kept);
+    if (!uid) {
+      localStorage.setItem('chefSocial_cookbook', JSON.stringify(add(savedRecipesRef.current)));
+      return;
+    }
+    try {
+      const saved = await saveRecipeToCloud(uid, kept);
+      mergeImportedRecipe(saved);
+      setRecipe(cur => (cur && isSameRecipe(cur, saved) ? { ...cur, id: saved.id, created_at: saved.created_at } : cur));
+    } catch (e) {
+      console.error('Cloud save failed, kept locally', e);
+      localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(add(savedRecipesRef.current)));
+      setPendingSync(addPendingSync(kept));
+      setCookbookError(getStrings().errLocalOnly(kept.title || getStrings().recipeFallback));
+    }
+  };
+
   const handleImportCollection = () => {
-    if (!collectionVideos || !user) return;
+    if (!collectionVideos) return;
+    if (!user) { setError(t.bulkNeedsSignIn); return; }
+    setError(null);
     const toImport = collectionVideos.filter(v => selectedVideoIds.has(v.video_id ?? v.url));
     if (toImport.length === 0) return;
 
@@ -669,8 +749,7 @@ function HomeContent() {
         }
       }
 
-      const data = await extractSingleRecipe(link, language);
-      setRecipe(data);
+      await showAndSave(await extractSingleRecipe(link, language));
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -689,8 +768,7 @@ function HomeContent() {
     setLoading(true);
     try {
       await wakeBackend();
-      const found = await apiPost<Recipe>('/parse-recipe-text', { text, language, source_url: source, image_url: image });
-      setRecipe(found);
+      await showAndSave(await apiPost<Recipe>('/parse-recipe-text', { text, language, source_url: source, image_url: image }));
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -701,12 +779,17 @@ function HomeContent() {
   /** A list of links goes through the same screen as a TikTok collection. */
   const reviewLinks = (items: CollectionVideo[], title: string) => {
     const failedNow = loadFailedImportIds();
+    // Read from storage: on a page opened by the bookmark, state is still empty.
+    let known = importedVideoIds;
+    try {
+      known = new Set([...known, ...JSON.parse(localStorage.getItem('chefSocial_imported_video_ids') || '[]')]);
+    } catch { /* ignore */ }
     setError(null);
     setRecipe(null);
     setFailedVideoIds(failedNow);
     setCollectionVideos(items);
     setCollectionTitle(title);
-    setSelectedVideoIds(new Set(items.map(v => v.video_id ?? v.url).filter(k => !failedNow.has(k) && !importedVideoIds.has(k))));
+    setSelectedVideoIds(new Set(items.map(v => v.video_id ?? v.url).filter(k => !failedNow.has(k) && !known.has(k))));
     window.scrollTo({ top: 0 });
   };
 
@@ -722,6 +805,13 @@ function HomeContent() {
       window.history.replaceState(null, '', window.location.pathname);
       setView('home');
       void extractText(clip, preferredLang());
+      return;
+    }
+    const list = readClipList(window.location.hash);
+    if (list) {
+      window.history.replaceState(null, '', window.location.pathname);
+      setView('home');
+      reviewLinks(list.items, list.title);
       return;
     }
     const link = sharedLinkFromSearch(window.location.search);
@@ -742,6 +832,7 @@ function HomeContent() {
       const removed = savedRecipes.find(r => isSameRecipe(r, recipe)) ?? recipe;
       const updated = savedRecipes.filter(r => !isSameRecipe(r, recipe));
       setSavedRecipes(updated);
+      forgetImported(removed);
       setRecipe(null);
       setView('cookbook');
 
@@ -1732,6 +1823,14 @@ function HomeContent() {
                       <button onClick={closeRecipe} className={styles.iconButton} style={{ opacity: 0.6 }}>×</button>
                     </div>
                   </div>
+                  {!editing && autoSaved && isSameRecipe(autoSaved, recipe) && savedRecipes.some(r => isSameRecipe(r, recipe)) && (
+                    <p className={styles.autoSaved} role="status">
+                      {t.autoSaved}
+                      {(!user || recipe.id) && (
+                        <button type="button" onClick={() => { setAutoSaved(null); void saveRecipe(recipe); }}>{t.undo}</button>
+                      )}
+                    </p>
+                  )}
                   {editing ? (
                     <RecipeEditor recipe={shownRecipe ?? recipe} onSave={handleSaveEdit} onCancel={() => setEditing(false)} />
                   ) : (
@@ -1883,6 +1982,10 @@ function HomeContent() {
                       value={pantryText}
                       onChange={e => setPantryText(e.target.value)}
                     />
+                    <button type="button" className={extras.secondary} style={{ marginTop: '0.75rem' }} disabled={creating || !pantryText.trim()} onClick={() => void createRecipe('pantry')}>
+                      {creating ? t.creating : t.createFromPantry}
+                    </button>
+                    {suggestError && <p className={styles.error} role="alert">{localizeError(suggestError, lang)}</p>}
                     {savedRecipes.length === 0 && (
                       <p style={{ opacity: 0.6, fontSize: '0.88rem', marginTop: '1rem' }}>{t.saveFirst}</p>
                     )}
@@ -1988,7 +2091,10 @@ function HomeContent() {
                     )}
                   </div>
                   <button type="submit" className={styles.button} disabled={suggestLoading || savedRecipes.length === 0}>
-                    {suggestLoading ? t.thinking : selectedMoods.size === 0 && !moodText ? t.surpriseMe : t.suggest}
+                    {suggestLoading ? t.thinking : t.fromCookbook}
+                  </button>
+                  <button type="button" className={extras.secondary} disabled={creating || suggestLoading} onClick={() => void createRecipe('mood')}>
+                    {creating ? t.creating : t.createNew}
                   </button>
                 </form>
 

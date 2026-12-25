@@ -125,6 +125,25 @@ export function isSameRecipe(a: Partial<Recipe>, b: Partial<Recipe>): boolean {
 }
 
 /**
+ * How a freshly fetched recipe goes into the cookbook. The same link gives the
+ * copy already there, with its edits. A different recipe that only shares its
+ * title gets a number: a recipe without a link is stored under its title, so it
+ * would otherwise replace the other one.
+ */
+export function forCookbook(found: Recipe, saved: Recipe[]): { recipe: Recipe; isNew: boolean } {
+  const existing = found.source_url ? findSavedRecipe(found.source_url, saved) : null;
+  if (existing) return { recipe: existing, isNew: false };
+  let recipe = found;
+  for (let n = 2; saved.some(r => isSameRecipe(r, recipe)); n++) {
+    if (saved.some(r => isSameRecipe(r, recipe) && r.title !== recipe.title)) {
+      return { recipe: saved.find(r => isSameRecipe(r, recipe))!, isNew: false };
+    }
+    recipe = { ...found, title: `${found.title} (${n})` };
+  }
+  return { recipe, isNew: true };
+}
+
+/**
  * Thumbnail source for a recipe.
  *
  * Stored `image_url` values point at signed TikTok CDN URLs that expire (old
