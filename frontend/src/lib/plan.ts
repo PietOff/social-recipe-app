@@ -1,7 +1,7 @@
 import { Recipe } from '../types';
 import { cuisineLabel, hasLabel, labelKey, recipeLabels, totalMinutes } from './labels';
 import { hasCurrentNutrition } from './nutrition';
-import { parseHave } from './pantry';
+import { coreName, isStaple, parseHave } from './pantry';
 import { recipeKey, videoIdFromUrl } from './recipes';
 import { parseServings } from './scale';
 import { expandTerm } from './search';
@@ -166,8 +166,67 @@ function avoidTerms(entry: string): string[] {
 export function containsAvoided(recipe: Recipe, avoid: string): boolean {
   const terms = parseHave(avoid).flatMap(avoidTerms);
   if (terms.length === 0) return false;
-  const names = [recipe.title || '', ...(recipe.ingredients || []).map(i => i.item || '')].map(normalize);
+  const names = [recipe.title || '', ...(recipe.ingredients || []).map(i => i.item || '')]
+    // Avoiding egg must not rule out eggplant.
+    .map(name => normalize(name).replace(/eggplant/g, 'aubergine'));
   return names.some(name => terms.some(term => containsTerm(name, term)));
+}
+
+/** Adds something to leave out, unless it is already there. */
+export function addAvoid(plan: MealPlan, text: string): MealPlan {
+  const current = parseHave(plan.avoid);
+  const known = new Set(current.map(normalize));
+  const added = parseHave(text).filter(entry => !known.has(normalize(entry)));
+  return added.length ? { ...plan, avoid: [...current, ...added].join(', ') } : plan;
+}
+
+export function removeAvoid(plan: MealPlan, entry: string): MealPlan {
+  return { ...plan, avoid: parseHave(plan.avoid).filter(e => e !== entry).join(', ') };
+}
+
+/**
+ * What you can say no to in a dish: its ingredients by the name they are known
+ * by, so "ripe cherry tomatoes, halved" is "tomatoes" and avoids every tomato.
+ * Salt, oil and the like are left out.
+ */
+export function avoidableIngredients(recipe: Recipe): string[] {
+  const names = new Map<string, string>();
+  for (const { item } of recipe.ingredients || []) {
+    if (!item || isStaple(item)) continue;
+    const name = coreName(item).replace(/^(?:fijn ?|grof ?)?gehakte /, '');
+    if (!name) continue;
+    const last = name.split(' ').pop() || name;
+    const known = expandTerm(name).length > 1 ? name : expandTerm(last).length > 1 ? last : name;
+    names.set(known, known);
+  }
+  return [...names.values()];
+}
+
+/**
+ * Rethinks the days still to come after something was ruled out: every dish
+ * that now contains it is replaced, or taken off when nothing else fits.
+ */
+export function replanAvoided(
+  plan: MealPlan, recipes: Recipe[], today: string, random?: () => number,
+): { plan: MealPlan; replaced: number; removed: number } {
+  let next = plan;
+  let replaced = 0;
+  let removed = 0;
+  for (const meal of plan.meals) {
+    if (meal.date < today) continue;
+    const recipe = mealRecipe(meal, recipes);
+    if (!recipe || !containsAvoided(recipe, plan.avoid)) continue;
+    const without = removeMeal(next, meal.id);
+    const best = rankFor(meal.date, recipes, without, random)[0];
+    if (best) {
+      next = updateMeal(next, meal.id, { key: recipeKey(best), title: best.title || '' });
+      replaced += 1;
+    } else {
+      next = without;
+      removed += 1;
+    }
+  }
+  return { plan: next, replaced, removed };
 }
 
 function passes(recipe: Recipe, filter: PlanFilter): boolean {

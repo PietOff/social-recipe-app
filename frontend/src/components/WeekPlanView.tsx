@@ -3,9 +3,10 @@ import { Recipe } from '../types';
 import { Lang, useLang } from '../lib/i18n';
 import { totalMinutes } from '../lib/labels';
 import { hasCurrentNutrition } from '../lib/nutrition';
+import { parseHave } from '../lib/pantry';
 import {
-  addDays, addMeal, candidates, fillWeek, fromDay, MealPlan, mealRecipe, openDays, PLAN_FILTERS, planEntries,
-  rankFor, removeMeal, swapMeal, toDay, toggleOff, updateMeal, weekDays, weekStart,
+  addAvoid, addDays, addMeal, avoidableIngredients, candidates, fillWeek, fromDay, MealPlan, mealRecipe, openDays, PLAN_FILTERS, planEntries,
+  rankFor, removeAvoid, removeMeal, replanAvoided, swapMeal, toDay, toggleOff, updateMeal, weekDays, weekStart,
 } from '../lib/plan';
 import { recipeKey, thumbnailSrc } from '../lib/recipes';
 import { matchesQuery } from '../lib/search';
@@ -51,12 +52,12 @@ function Photo({ recipe, className }: { recipe: Recipe; className: string }) {
   );
 }
 
-function Stepper({ value, onChange }: { value: number; onChange: (n: number) => void }) {
+function Stepper({ value, onChange, small }: { value: number; onChange: (n: number) => void; small?: boolean }) {
   const { t } = useLang();
   return (
     <span className={styles.stepper} role="group" aria-label={t.planPeople}>
       <button type="button" onClick={() => onChange(value - 1)} disabled={value <= 1} aria-label={t.fewerPeople}>−</button>
-      <span>{t.peopleCount(value)}</span>
+      {small ? <span className={styles.few} aria-label={t.peopleCount(value)}>👥 {value}</span> : <span>{t.peopleCount(value)}</span>}
       <button type="button" onClick={() => onChange(value + 1)} disabled={value >= 20} aria-label={t.morePeople}>+</button>
     </span>
   );
@@ -190,6 +191,19 @@ export default function WeekPlanView({ plan, recipes, onChange, onOpen, onShop, 
   const [picking, setPicking] = useState<string | null>(null);
   const [swiping, setSwiping] = useState(false);
 
+  const [draft, setDraft] = useState('');
+  // What the last "no" changed, with the plan from before it to go back to.
+  const [rethought, setRethought] = useState<{ text: string; before: MealPlan } | null>(null);
+
+  const avoidAndRethink = (text: string) => {
+    const wanted = addAvoid(plan, text);
+    setDraft('');
+    if (wanted === plan) return;
+    const { plan: next, replaced, removed } = replanAvoided(wanted, recipes, today);
+    onChange(() => next);
+    setRethought({ text: t.rethought(parseHave(text).join(', '), replaced, removed), before: plan });
+  };
+
   const days = weekDays(monday);
   const open = openDays(plan, monday, today);
   const fitting = useMemo(
@@ -239,18 +253,34 @@ export default function WeekPlanView({ plan, recipes, onChange, onOpen, onShop, 
               );
             })}
           </div>
-          <label className={extras.field}>
-            {t.planAvoid}
-            <input
-              value={plan.avoid}
-              style={{ fontSize: 16 }}
-              placeholder={t.planAvoidPlaceholder}
-              onChange={e => { const avoid = e.target.value; onChange(p => ({ ...p, avoid })); }}
-            />
+          <div className={styles.avoid}>
+            <h3 id="avoid-title">{t.planAvoid}</h3>
+            {parseHave(plan.avoid).length > 0 && (
+              <div className={extras.chips} style={{ margin: 0 }}>
+                {parseHave(plan.avoid).map(entry => (
+                  <span key={entry} className={extras.chip}>
+                    {entry}
+                    <button type="button" onClick={() => onChange(p => removeAvoid(p, entry))} aria-label={`${t.removeFromList}: ${entry}`}>×</button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <form className={extras.addItem} style={{ margin: 0 }} onSubmit={e => { e.preventDefault(); avoidAndRethink(draft); }}>
+              <input value={draft} onChange={e => setDraft(e.target.value)} placeholder={t.planAvoidPlaceholder} aria-labelledby="avoid-title" enterKeyHint="done" />
+              <button type="submit" className={extras.secondary} disabled={!draft.trim()}>{t.add}</button>
+            </form>
             <small>{t.planAvoidNote}</small>
-          </label>
+          </div>
         </div>
       </details>
+
+      {rethought && (
+        <div className={styles.notice} role="status">
+          <span>{rethought.text}</span>
+          <button type="button" className={extras.linkButton} onClick={() => { const { before } = rethought; onChange(() => before); setRethought(null); }}>{t.undo}</button>
+          <button type="button" className={extras.linkButton} onClick={() => setRethought(null)} aria-label={t.close}>×</button>
+        </div>
+      )}
 
       {open.length > 0 && (fitting > 0 ? (
         <div className={styles.actions}>
@@ -295,9 +325,22 @@ export default function WeekPlanView({ plan, recipes, onChange, onOpen, onShop, 
                     </button>
                     {!past && (
                       <div className={styles.mealTools}>
-                        <Stepper value={meal.people} onChange={people => onChange(p => updateMeal(p, meal.id, { people }))} />
+                        <Stepper small value={meal.people} onChange={people => onChange(p => updateMeal(p, meal.id, { people }))} />
                         <span className={styles.mealIcons}>
                           <button type="button" onClick={() => onChange(p => swapMeal(p, meal.id, recipes))} aria-label={`${t.swapDish}: ${title}`} title={t.swapDish}>🔄</button>
+                          {recipe && (
+                            <span className={styles.move} title={t.notThisIngredient}>
+                              🚫
+                              <select
+                                value=""
+                                aria-label={`${t.notThisIngredient}: ${title}`}
+                                onChange={e => { if (e.target.value) avoidAndRethink(e.target.value); }}
+                              >
+                                <option value="">{t.notThisIngredient}</option>
+                                {avoidableIngredients(localized(recipe, lang)).map(name => <option key={name} value={name}>{name}</option>)}
+                              </select>
+                            </span>
+                          )}
                           <span className={styles.move} title={t.moveDish}>
                             📅
                             <select

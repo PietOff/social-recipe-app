@@ -60,7 +60,9 @@ import { useTyping } from '../hooks/useTyping';
 import { useCollectionImport, CollectionVideo } from '../hooks/useCollectionImport';
 import { addPendingSync, flushPendingSync, loadPendingSync, mergeSynced } from '../lib/sync';
 import { MOOD_CHIPS, recommendFromCookbook, Suggestion } from '../lib/recommend';
-import { hasLabel, labelFacets, labelValues } from '../lib/labels';
+import { hasLabel, labelValues } from '../lib/labels';
+import { cuisineCategories, cuisineOf, extraFilters, Meal, mealCategories } from '../lib/categories';
+import CategoryPicker from '../components/CategoryPicker';
 import { exportRecipesToPdf } from '../lib/printExport';
 import { getStrings, labelText, preferredLang, useLang } from '../lib/i18n';
 import { displayQuantity } from '../lib/quantity';
@@ -1258,19 +1260,29 @@ function HomeContent() {
   };
 
   // --- FILTERING & BILINGUAL SEARCH ---
-  const [selectedCategory, setSelectedCategory] = useState("All");
+  // First the meal, then the cuisine within it, then any other label
+  // (lib/categories.ts). Counts always follow the choices above them.
+  const [meal, setMeal] = useState<Meal | null>(null);
+  const [cuisine, setCuisine] = useState<string | null>(null);
+  const [extraLabels, setExtraLabels] = useState<string[]>([]);
+  const meals = React.useMemo(() => mealCategories(savedRecipes), [savedRecipes]);
+  const inMeal = React.useMemo(() => meals.find(m => m.value === meal)?.recipes ?? savedRecipes, [meals, meal, savedRecipes]);
+  const cuisines = React.useMemo(() => cuisineCategories(inMeal), [inMeal]);
+  const inCuisine = React.useMemo(() => (cuisine ? inMeal.filter(r => cuisineOf(r) === cuisine) : inMeal), [inMeal, cuisine]);
+  const extraFacets = React.useMemo(() => extraFilters(inCuisine), [inCuisine]);
+  const inCategory = React.useMemo(
+    () => (extraLabels.length ? inCuisine.filter(r => extraLabels.every(l => hasLabel(r, l))) : inCuisine),
+    [inCuisine, extraLabels],
+  );
+  const chooseMeal = (next: Meal | null) => { setMeal(next); setCuisine(null); setExtraLabels([]); };
+  const chooseCuisine = (next: string | null) => { setCuisine(next); setExtraLabels([]); };
 
-  // Filter chips are derived from the saved recipes (own tags plus labels
-  // inferred from times, ingredients and method), ordered by coverage.
-  const cookbookFacets = React.useMemo(() => labelFacets(savedRecipes), [savedRecipes]);
-
-  // A chip can disappear when the cookbook changes; drop the filter rather than
+  // A category can disappear when the cookbook changes; drop it rather than
   // leaving the grid mysteriously empty.
   React.useEffect(() => {
-    if (selectedCategory !== 'All' && !cookbookFacets.some(f => f.value === selectedCategory)) {
-      setSelectedCategory('All');
-    }
-  }, [cookbookFacets, selectedCategory]);
+    if (meal && !meals.some(m => m.value === meal)) chooseMeal(null);
+    else if (cuisine && !cuisines.some(c => c.value === cuisine)) chooseCuisine(null);
+  }, [meals, meal, cuisines, cuisine]);
 
   // Search text is built once per cookbook change rather than for every recipe
   // on every keystroke. The matching itself (Dutch <-> English synonyms, word
@@ -1296,15 +1308,11 @@ function HomeContent() {
   // Filtered and sorted once per change. Everything below - the grid, select
   // all, drag-select indices - works on this one list, so they always agree.
   const filteredRecipes = React.useMemo(() => {
-    const matching = savedRecipes.filter(r => {
-      if (searchQuery.trim() && !matchesQuery(r, searchQuery, searchIndex.get(r))) return false;
-      if (selectedCategory !== "All") {
-        return hasLabel(r, selectedCategory);
-      }
-      return true;
-    });
+    const matching = searchQuery.trim()
+      ? inCategory.filter(r => matchesQuery(r, searchQuery, searchIndex.get(r)))
+      : inCategory;
     return sortRecipes(matching, sortOrder, lang === 'nl' ? 'nl' : 'en');
-  }, [savedRecipes, searchQuery, searchIndex, selectedCategory, sortOrder, lang]);
+  }, [inCategory, searchQuery, searchIndex, sortOrder, lang]);
 
   return (
     <main className={styles.main}>
@@ -2158,29 +2166,22 @@ function HomeContent() {
                 </div>
               )}
 
-              {/* Filter Chips */}
-              <div className={styles.filterContainer}>
-                <button
-                  className={`${styles.filterChip} ${selectedCategory === "All" ? styles.filterChipActive : ''}`}
-                  onClick={() => setSelectedCategory("All")}
-                >
-                  {t.all}
-                </button>
-                {/* Chips come from what is actually saved, most common first, so
-                    every filter offered returns something. The old fixed list of
-                    ~34 chips was shown in full even when most matched nothing. */}
-                {cookbookFacets.map(facet => (
-                  <button
-                    key={facet.value}
-                    className={`${styles.filterChip} ${selectedCategory === facet.value ? styles.filterChipActive : ''}`}
-                    onClick={() => setSelectedCategory(facet.value)}
-                    title={t.recipeCount(facet.count)}
-                  >
-                    {labelText(facet.value, lang)}
-                    <span className={styles.chipCount}>{facet.count}</span>
-                  </button>
-                ))}
-              </div>
+              {savedRecipes.length > 0 && (
+                <CategoryPicker
+                  meals={meals}
+                  meal={meal}
+                  onMeal={chooseMeal}
+                  cuisines={cuisines}
+                  cuisine={cuisine}
+                  onCuisine={chooseCuisine}
+                  extras={extraFacets}
+                  chosen={extraLabels}
+                  onToggleExtra={value => setExtraLabels(prev => (prev.includes(value) ? prev.filter(v => v !== value) : [...prev, value]))}
+                  total={savedRecipes.length}
+                  // Searching goes through everything, so the tiles make room.
+                  compact={!!searchQuery.trim() || selectMode}
+                />
+              )}
 
               {cookbookError && (
                 <div className={styles.error} style={{ marginBottom: '1rem' }}>{localizeError(cookbookError, lang)}</div>

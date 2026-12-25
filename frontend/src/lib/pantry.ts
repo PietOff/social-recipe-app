@@ -28,7 +28,7 @@ export function coreName(item: string): string {
   return normalize(item).replace(/\(.*?\)/g, ' ').split(/[,;]/)[0].replace(/\s+/g, ' ').trim();
 }
 
-function isStaple(item: string): boolean {
+export function isStaple(item: string): boolean {
   const name = coreName(item);
   const last = name.split(' ').pop() || '';
   return STAPLE_NOUNS.includes(last) && !NOT_STAPLE.test(name);
