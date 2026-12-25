@@ -11,10 +11,14 @@ export interface ShoppingEntry {
   /** Scale factor chosen when it was added (2 = double the recipe). */
   factor: number;
   ingredients: Ingredient[];
+  /** Monday of the week menu it came from; absent when added by hand. */
+  plan?: string;
 }
 
 export interface ShoppingList {
   entries: ShoppingEntry[];
+  /** Things typed in by hand: "wc-papier". */
+  extras?: string[];
   /** Item keys ticked off in the shop. */
   checked: string[];
 }
@@ -25,6 +29,8 @@ export interface ShoppingItem {
   /** "600 g", "2 el", "naar smaak" - one per unit, summed where possible. */
   amounts: string[];
   recipes: string[];
+  /** Typed in by hand, so it can be taken off on its own. */
+  extra?: boolean;
 }
 
 export const EMPTY_LIST: ShoppingList = { entries: [], checked: [] };
@@ -39,6 +45,7 @@ export function loadShoppingList(): ShoppingList {
     return {
       entries: Array.isArray(parsed?.entries) ? parsed.entries : [],
       checked: Array.isArray(parsed?.checked) ? parsed.checked : [],
+      extras: Array.isArray(parsed?.extras) ? parsed.extras : [],
     };
   } catch {
     return EMPTY_LIST;
@@ -56,6 +63,39 @@ export function addEntry(list: ShoppingList, entry: ShoppingEntry): ShoppingList
 
 export function removeEntry(list: ShoppingList, key: string): ShoppingList {
   return { ...list, entries: list.entries.filter(e => e.key !== key) };
+}
+
+export function addExtra(list: ShoppingList, text: string): ShoppingList {
+  const name = text.trim();
+  if (!name) return list;
+  const key = itemKey(name);
+  return {
+    ...list,
+    extras: [...(list.extras ?? []).filter(e => itemKey(e) !== key), name],
+    // Asked for again, so it is to be bought again.
+    checked: list.checked.filter(k => k !== key),
+  };
+}
+
+export function removeExtra(list: ShoppingList, key: string): ShoppingList {
+  return { ...list, extras: (list.extras ?? []).filter(e => itemKey(e) !== key) };
+}
+
+/**
+ * Replaces what the week menu put on the list; anything added by hand stays.
+ * An item stays ticked off only if it was for this same week and the amount
+ * did not change: with a second chicken dish there is chicken to buy again.
+ */
+export function setPlanEntries(list: ShoppingList, week: string, entries: ShoppingEntry[]): ShoppingList {
+  const next: ShoppingList = { ...list, entries: [...list.entries.filter(e => !e.plan), ...entries] };
+  const previous = list.entries.filter(e => e.plan);
+  const newWeek = previous.length > 0 && previous.every(e => e.plan !== week);
+  const planned = new Set(aggregate({ entries, checked: [] }).map(i => i.key));
+  const before = new Map(aggregate(list).map(i => [i.key, i.amounts.join('+')]));
+  const after = new Map(aggregate(next).map(i => [i.key, i.amounts.join('+')]));
+  next.checked = list.checked.filter(key =>
+    after.has(key) && before.get(key) === after.get(key) && !(newWeek && planned.has(key)));
+  return next;
 }
 
 export function toggleChecked(list: ShoppingList, itemKey: string): ShoppingList {
@@ -140,8 +180,15 @@ export function aggregate(list: ShoppingList, lang: Lang = 'en'): ShoppingItem[]
     }
   }
 
+  const extras = new Set((list.extras ?? []).map(itemKey));
+  for (const name of list.extras ?? []) {
+    const key = itemKey(name);
+    if (!items.has(key)) items.set(key, { name, sums: new Map(), other: [], recipes: new Set() });
+  }
+
   return [...items.entries()].map(([key, item]) => ({
     key,
+    ...(extras.has(key) ? { extra: true } : {}),
     name: item.name,
     amounts: [
       ...[...item.sums.values()].map(s =>

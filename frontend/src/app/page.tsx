@@ -74,12 +74,15 @@ import { localizeError } from '../lib/errors';
 import { isSortOrder, sortRecipes, SortOrder } from '../lib/sort';
 import { parseServings, scaleRecipe } from '../lib/scale';
 import {
-  addEntry, EMPTY_LIST, loadShoppingList, removeEntry, saveShoppingList, ShoppingList, toggleChecked,
+  addEntry, addExtra, EMPTY_LIST, loadShoppingList, removeEntry, removeExtra, saveShoppingList, setPlanEntries, ShoppingList, toggleChecked,
 } from '../lib/shopping';
 import ServingsStepper from '../components/ServingsStepper';
 import RecipeEditor from '../components/RecipeEditor';
 import ShoppingListView from '../components/ShoppingListView';
 import CookingMode from '../components/CookingMode';
+import WeekPlanView, { dayLabel } from '../components/WeekPlanView';
+import { addDays, addMeal, EMPTY_PLAN, loadPlan, MealPlan, planEntries, savePlan, toDay } from '../lib/plan';
+import { registerOffline, useOnline } from '../lib/offline';
 
 interface User {
   id: string;
@@ -93,6 +96,8 @@ function HomeContent() {
   const { t, lang, setLang } = useLang();
   // Starts waking the (free-plan, sleeping) backend as soon as the app opens.
   const backendStatus = useBackendStatus();
+  const online = useOnline();
+  React.useEffect(registerOffline, []);
   const [url, setUrl] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -164,7 +169,9 @@ function HomeContent() {
     // 2. Listen to Auth State
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
-        const token = await firebaseUser.getIdToken();
+        // Refreshing an expired token needs a connection; without one the
+        // user is still signed in and must not be shown as signed out.
+        const token = await firebaseUser.getIdToken().catch(() => '');
         const userData = {
           id: firebaseUser.uid,
           email: firebaseUser.email || '',
@@ -709,9 +716,14 @@ function HomeContent() {
   const shownRecipe = React.useMemo(() => (recipe ? localized(recipe, lang) : null), [recipe, lang]);
   const baseServings = shownRecipe ? parseServings(shownRecipe.servings) : null;
   const [servingsTarget, setServingsTarget] = useState(1);
+  const plannedPeople = React.useRef<number | null>(null);
+  const [plannedDay, setPlannedDay] = useState<string | null>(null);
   const currentRecipeKey = recipe ? recipeKey(recipe) : '';
   React.useEffect(() => {
-    setServingsTarget(baseServings ?? 1);
+    // Opened from the week menu: show it for the number of people planned.
+    setServingsTarget(baseServings ? plannedPeople.current ?? baseServings : 1);
+    plannedPeople.current = null;
+    setPlannedDay(null);
     setEditing(false);
     // Reset per recipe, not when the servings text is edited.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -909,6 +921,30 @@ function HomeContent() {
   const shoppingEntry = recipe ? shoppingList.entries.find(e => e.key === currentRecipeKey) : undefined;
   const onShoppingList = !!shoppingEntry && Math.abs(shoppingEntry.factor - scaleFactor) < 1e-9;
 
+  // --- Week menu, kept on this device (lib/plan.ts).
+  const [plan, setPlan] = useState<MealPlan>(EMPTY_PLAN);
+  // Kept here so closing a recipe returns to the week it was opened from.
+  const [planWeek, setPlanWeek] = useState<string | null>(null);
+  const planLoaded = React.useRef(false);
+  React.useEffect(() => {
+    setPlan(loadPlan());
+    planLoaded.current = true;
+  }, []);
+  React.useEffect(() => {
+    if (planLoaded.current) savePlan(plan);
+  }, [plan]);
+  const planToShopping = (monday: string) => {
+    const entries = planEntries(plan, savedRecipes, monday, toDay(new Date()), r => localized(r, lang));
+    setShoppingList(prev => setPlanEntries(prev, monday, entries));
+    setView('shopping');
+    window.scrollTo({ top: 0 });
+  };
+  const planOpenRecipe = (day: string) => {
+    if (!recipe) return;
+    setPlan(prev => addMeal(prev, day, recipe, baseServings ? servingsTarget : prev.people));
+    setPlannedDay(day);
+  };
+
   // Renders a clean printable document in a hidden iframe instead of
   // window.print() on the live page, which produced broken/blank output.
   const handlePrint = () => {
@@ -995,7 +1031,16 @@ function HomeContent() {
   };
 
   // --- VIEW STATE ---
-  const [view, setView] = useState<'home' | 'cookbook' | 'details' | 'suggest' | 'shopping'>('home');
+  const [view, setView] = useState<'home' | 'cookbook' | 'details' | 'suggest' | 'shopping' | 'plan'>('home');
+  // Where closing an open recipe goes back to.
+  const detailsFrom = React.useRef<'cookbook' | 'plan'>('cookbook');
+  const closeRecipe = () => {
+    setRecipe(null);
+    if (view !== 'details') return;
+    setView(detailsFrom.current);
+    detailsFrom.current = 'cookbook';
+    setTimeout(() => window.scrollTo({ top: cookbookScrollY.current, behavior: 'smooth' }), 50);
+  };
 
   // --- "What am I feeling like?" ---
   const [selectedMoods, setSelectedMoods] = useState<Set<string>>(new Set());
@@ -1022,11 +1067,7 @@ function HomeContent() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (recipe) {
-        setRecipe(null);
-        if (view === 'details') {
-          setView('cookbook');
-          setTimeout(() => window.scrollTo({ top: cookbookScrollY.current, behavior: 'smooth' }), 50);
-        }
+        closeRecipe();
       } else if (collectionVideos) {
         setCollectionVideos(null);
         setCollectionTitle(null);
@@ -1315,44 +1356,37 @@ function HomeContent() {
           </div>
 
           {/* NAVIGATION BUTTONS */}
-          <div className={styles.navButtons}>
-            <button
-              onClick={() => setView('home')}
-              className={styles.button}
-              style={{
-                background: view === 'home' || view === 'details' ? 'var(--primary-gradient)' : 'rgba(255,255,255,0.1)',
-                opacity: view === 'home' || view === 'details' ? 1 : 0.7
-              }}
-            >
-              {t.newRecipe}
-            </button>
-            <button
-              onClick={() => setView('cookbook')}
-              className={styles.button}
-              style={{
-                background: view === 'cookbook' || view === 'shopping' ? 'var(--primary-gradient)' : 'rgba(255,255,255,0.1)',
-                opacity: view === 'cookbook' || view === 'shopping' ? 1 : 0.7
-              }}
-            >
-              {t.cookbookNav}
-            </button>
-            <button
-              onClick={() => setView('suggest')}
-              className={styles.button}
-              style={{
-                background: view === 'suggest' ? 'var(--primary-gradient)' : 'rgba(255,255,255,0.1)',
-                opacity: view === 'suggest' ? 1 : 0.7
-              }}
-            >
-              {t.whatToCook}
-            </button>
-          </div>
+          <nav className={styles.navButtons}>
+            {([
+              ['home', t.newRecipe, view === 'home' || (view === 'details' && detailsFrom.current !== 'plan')],
+              ['cookbook', t.cookbookNav, view === 'cookbook'],
+              ['plan', t.planNav, view === 'plan' || (view === 'details' && detailsFrom.current === 'plan')],
+              ['shopping', t.shoppingNav, view === 'shopping'],
+              ['suggest', t.whatToCook, view === 'suggest'],
+            ] as const).map(([target, label, active]) => {
+              // "📚 Kookboek": the icon goes above the word on a phone.
+              const space = label.indexOf(' ');
+              return (
+                <button
+                  key={target}
+                  onClick={() => setView(target)}
+                  className={styles.button}
+                  aria-current={active ? 'page' : undefined}
+                  style={{ background: active ? 'var(--primary-gradient)' : 'rgba(255,255,255,0.1)', opacity: active ? 1 : 0.7 }}
+                >
+                  <span className={styles.navIcon} aria-hidden="true">{label.slice(0, space)}</span>
+                  <span>{label.slice(space + 1)}</span>
+                </button>
+              );
+            })}
+          </nav>
         </header>
 
         <div className={styles.mainContent}>
 
           {/* Errors and the share-link toast render on every view: shares can
               be started from the cookbook too, where they used to be invisible. */}
+          {!online && <p className={styles.serverHint} role="status">{t.offline}</p>}
           {pendingSync.length > 0 && (
             <div className={styles.syncWarning}>
               <span>⚠️ {t.pendingSyncWarning(pendingSync.length)}</span>
@@ -1417,10 +1451,10 @@ function HomeContent() {
                   </button>
                 </form>
               )}
-              {view === 'home' && !recipe && !collectionVideos && backendStatus === 'waking' && (
+              {view === 'home' && !recipe && !collectionVideos && online && backendStatus === 'waking' && (
                 <p className={styles.serverHint} role="status">{t.serverWakingHint}</p>
               )}
-              {view === 'home' && !recipe && !collectionVideos && backendStatus === 'down' && (
+              {view === 'home' && !recipe && !collectionVideos && online && backendStatus === 'down' && (
                 <p className={styles.serverHint} role="status">{t.serverDownHint}</p>
               )}
 
@@ -1601,7 +1635,7 @@ function HomeContent() {
                       <button onClick={handlePrint} className={styles.iconButton} title={t.saveAsPdf}>🖨️</button>
                       <button onClick={() => recipe && handleShare([recipe])} disabled={shareLoading} className={styles.iconButton} title={t.shareRecipe}>🔗</button>
                       <button onClick={handleDelete} className={styles.iconButton} title={t.deleteRecipe} style={{ color: '#ff6b6b' }}>🗑️</button>
-                      <button onClick={() => { setRecipe(null); if (view === 'details') { setView('cookbook'); setTimeout(() => window.scrollTo({ top: cookbookScrollY.current, behavior: 'smooth' }), 50); } }} className={styles.iconButton} style={{ opacity: 0.6 }}>×</button>
+                      <button onClick={closeRecipe} className={styles.iconButton} style={{ opacity: 0.6 }}>×</button>
                     </div>
                   </div>
                   {editing ? (
@@ -1654,11 +1688,25 @@ function HomeContent() {
                     <button
                       type="button"
                       className={styles.iconButton}
-                      style={{ width: 'auto', padding: '0 0.9rem', fontSize: '0.9rem' }}
+                      style={{ width: 'auto', padding: '0 0.9rem', fontSize: '0.9rem', borderRadius: 22 }}
                       onClick={() => (onShoppingList ? setView('shopping') : addToShopping([shownRecipe ?? recipe], scaleFactor))}
                     >
                       {onShoppingList ? t.onShoppingList : t.addToShopping}
                     </button>
+                    {savedRecipes.some(r => isSameRecipe(r, recipe)) && (
+                      <select
+                        className={styles.sortSelect}
+                        style={{ flex: '1 0 auto', width: 'auto', maxWidth: '100%' }}
+                        value=""
+                        aria-label={t.addToPlan.replace(/^\S+\s*/, '')}
+                        onChange={e => { if (e.target.value) planOpenRecipe(e.target.value); }}
+                      >
+                        <option value="">{plannedDay ? t.addedToPlan(dayLabel(plannedDay, lang)) : t.addToPlan}</option>
+                        {Array.from({ length: 14 }, (_, i) => addDays(toDay(new Date()), i)).map(day => (
+                          <option key={day} value={day}>{dayLabel(day, lang)}</option>
+                        ))}
+                      </select>
+                    )}
                   </div>
 
                   <div className={styles.splitSection}>
@@ -1929,6 +1977,26 @@ function HomeContent() {
             </div>
           )}
 
+          {/* VIEW: WEEK MENU */}
+          {view === 'plan' && (
+            <WeekPlanView
+              plan={plan}
+              recipes={savedRecipes}
+              onChange={setPlan}
+              week={planWeek}
+              onWeek={setPlanWeek}
+              onOpen={(r, people) => {
+                detailsFrom.current = 'plan';
+                cookbookScrollY.current = window.scrollY;
+                plannedPeople.current = people;
+                setRecipe(r);
+                setView('details');
+                window.scrollTo({ top: 0 });
+              }}
+              onShop={planToShopping}
+            />
+          )}
+
           {/* VIEW: COOKBOOK */}
           {view === 'shopping' && (
             <ShoppingListView
@@ -1937,6 +2005,8 @@ function HomeContent() {
               onRemoveRecipe={key => setShoppingList(prev => removeEntry(prev, key))}
               onUncheckAll={() => setShoppingList(prev => ({ ...prev, checked: [] }))}
               onClear={() => setShoppingList(EMPTY_LIST)}
+              onAddExtra={text => setShoppingList(prev => addExtra(prev, text))}
+              onRemoveExtra={key => setShoppingList(prev => removeExtra(prev, key))}
             />
           )}
 
@@ -2143,7 +2213,7 @@ function HomeContent() {
                           anchorRef.current = idx;
                           setBulkSelected(prev => { const n = new Set(prev); isSelected ? n.delete(key) : n.add(key); return n; });
                         } else {
-                          cookbookScrollY.current = window.scrollY; setRecipe(r); setView('details'); window.scrollTo({ top: 0, behavior: 'smooth' });
+                          detailsFrom.current = 'cookbook'; cookbookScrollY.current = window.scrollY; setRecipe(r); setView('details'); window.scrollTo({ top: 0, behavior: 'smooth' });
                         }
                       }}
                     >
