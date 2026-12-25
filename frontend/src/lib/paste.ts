@@ -89,6 +89,9 @@ export function readExport(content: string): CollectionVideo[] {
  * reader's own browser on the page they opened, takes the recipe from it (or
  * the selected text) and opens the app with that. The recipe travels after the
  * "#", which browsers never send to a server.
+ *
+ * On a page without a recipe of its own but with links to several, such as a
+ * collection or the reader's saved recipes, it hands over those links instead.
  */
 export function clipperBookmark(origin: string): string {
   const code = `(function(){var r=null,w=function(n){if(!n||typeof n!='object')return;if(Array.isArray(n)){n.forEach(w);return}`
@@ -96,6 +99,10 @@ export function clipperBookmark(origin: string): string {
     + `w(n['@graph']);w(n.mainEntity)};`
     + `document.querySelectorAll('script[type="application/ld+json"]').forEach(function(s){try{w(JSON.parse(s.textContent))}catch(e){}});`
     + `var s=String(getSelection()),t,i='';`
+    + `if(!r&&s.length<=80){var l=[],k={};document.querySelectorAll('a[href]').forEach(function(a){`
+    + `if(a.host!=location.host||k[a.pathname]||l.length>99||!/\\/(recipes?|recept(en)?)\\/[^\\/]*[a-z]/i.test(a.pathname)||/\\/(collections?|category|categories|search|zoeken)(\\/|$)/i.test(a.pathname))return;`
+    + `var n=(a.innerText||a.title||'').trim().split('\\n')[0];if(n.length<4)return;k[a.pathname]=1;l.push([a.origin+a.pathname,n.slice(0,90)])});`
+    + `if(l.length>2){location.href='${origin}/#cliplist='+encodeURIComponent(JSON.stringify({n:document.title.slice(0,90),l:l}));return}}`
     + `if(s.length>80)t=s;else if(r)t=JSON.stringify({name:r.name,yield:r.recipeYield,prepTime:r.prepTime,cookTime:r.cookTime,totalTime:r.totalTime,ingredients:r.recipeIngredient,instructions:r.recipeInstructions});`
     + `else t=(document.querySelector('article')||document.querySelector('main')||document.body).innerText;`
     + `var m=r&&[].concat(r.image)[0];i=(m&&(m.url||m))||(document.querySelector('meta[property="og:image"]')||{}).content||'';`
@@ -116,6 +123,21 @@ export function readClip(hash: string): Clip | null {
     if (typeof t !== 'string' || !t.trim()) return null;
     const web = (v: unknown) => (typeof v === 'string' && /^https?:\/\//.test(v) ? v : undefined);
     return { text: t, url: web(u), image: web(i) };
+  } catch {
+    return null;
+  }
+}
+
+/** The links the bookmark found on a page that lists recipes. */
+export function readClipList(hash: string): { title: string; items: CollectionVideo[] } | null {
+  if (!hash.startsWith('#cliplist=')) return null;
+  try {
+    const { n, l } = JSON.parse(decodeURIComponent(hash.slice('#cliplist='.length)));
+    if (!Array.isArray(l)) return null;
+    const items = unique(l.slice(0, 100)
+      .filter((x): x is [string, string] => Array.isArray(x) && typeof x[0] === 'string' && /^https?:\/\//.test(x[0]))
+      .map(([url, title]) => toItem(url, typeof title === 'string' ? title : undefined)));
+    return items.length ? { title: typeof n === 'string' ? n : '', items } : null;
   } catch {
     return null;
   }

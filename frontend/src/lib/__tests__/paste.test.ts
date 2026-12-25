@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { clipperBookmark, readClip, readExport, readPasted } from '../paste';
+import { clipperBookmark, readClip, readClipList, readExport, readPasted } from '../paste';
+import { PICKS } from '../picks';
 
 const REEL = 'https://www.instagram.com/reel/C2mwxDYvQju/?igsh=abc';
 
@@ -41,5 +42,22 @@ describe('clip', () => {
     const code = decodeURIComponent(clipperBookmark('https://app.nl').replace('javascript:', ''));
     expect(() => new Function(code)).not.toThrow();
     expect(code).toContain('https://app.nl/#clip=');
+  });
+});
+
+describe('readClipList', () => {
+  it('reads the links of a page with recipes and nothing else', () => {
+    const hash = '#cliplist=' + encodeURIComponent(JSON.stringify({ n: 'Saved', l: [['https://a.nl/recept/x', 'X'], ['javascript:alert(1)', 'Y'], 3] }));
+    expect(readClipList(hash)).toMatchObject({ title: 'Saved', items: [{ url: 'https://a.nl/recept/x', title: 'X' }] });
+    expect(readClipList('#clip=abc')).toBeNull();
+    expect(readClipList('#cliplist=%')).toBeNull();
+    expect(readClip(hash)).toBeNull();
+  });
+});
+
+describe('PICKS', () => {
+  it('has every link once', () => {
+    const urls = PICKS.flatMap(p => p.items.map(i => i.url));
+    expect(new Set(urls).size).toBe(urls.length);
   });
 });
