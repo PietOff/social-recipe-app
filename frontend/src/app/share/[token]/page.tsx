@@ -2,9 +2,10 @@
 
 import React, { useState, useEffect } from 'react';
 import { Recipe } from '../../../types';
-import { db, auth } from '../../../firebase';
-import { doc, getDoc } from 'firebase/firestore';
-import { saveRecipeToCloud, thumbnailSrc } from '../../../lib/recipes';
+import { auth } from '../../../firebase';
+import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup } from 'firebase/auth';
+import { loadShare } from '../../../lib/shareLink';
+import { keepSharedRecipe, thumbnailSrc } from '../../../lib/recipes';
 import { displayQuantity } from '../../../lib/quantity';
 import { labelText, useLang } from '../../../lib/i18n';
 
@@ -24,42 +25,62 @@ export default function SharePage({ params }: { params: Promise<{ token: string 
   const [saving, setSaving] = useState<number | null>(null);
 
   useEffect(() => {
-    getDoc(doc(db, 'shared_links', token))
-      .then(docSnap => {
-        if (!docSnap.exists()) {
-          throw new Error('not-found');
-        }
-        const data = docSnap.data();
-        setRecipes(Array.isArray(data.recipes) ? data.recipes : [data.recipes]);
-      })
+    loadShare(token)
+      .then(setRecipes)
       .catch(e => setError(e.message))
       .finally(() => setLoading(false));
   }, [token]);
 
-  const saveRecipe = async (recipe: Recipe, index: number) => {
-    // Read the live auth state rather than a localStorage copy holding an
-    // ID token that expired an hour after sign-in.
-    const currentUser = auth.currentUser;
-    if (!currentUser) {
-      window.location.href = '/';
-      return;
-    }
+  // null while the sign-in is still being restored.
+  const [signedIn, setSignedIn] = useState<boolean | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  useEffect(() => onAuthStateChanged(auth, u => setSignedIn(!!u)), []);
+
+  /** Signing in happens here, so the shared recipes are still in front of you after it. */
+  const account = async () => {
+    await auth.authStateReady();
+    return auth.currentUser ?? (await signInWithPopup(auth, new GoogleAuthProvider())).user;
+  };
+
+  const keep = async (uid: string, index: number) => {
+    await keepSharedRecipe(uid, recipes[index]);
+    setSaved(prev => new Set([...prev, index]));
+  };
+
+  const saveRecipe = async (index: number) => {
     setSaving(index);
     try {
-      // The sharer's save time is theirs; for this cookbook it is new now.
-      await saveRecipeToCloud(currentUser.uid, { ...recipe, created_at: undefined });
-      setSaved(prev => new Set([...prev, index]));
+      await keep((await account()).uid, index);
     } catch (e) {
       console.error(e);
-      alert(t.saveFailed);
+      if ((e as { code?: string }).code !== 'auth/popup-closed-by-user') alert(t.saveFailed);
     } finally {
       setSaving(null);
     }
   };
 
   const saveAll = async () => {
-    for (const [index, recipe] of recipes.entries()) {
-      if (!saved.has(index)) await saveRecipe(recipe, index);
+    try {
+      const { uid } = await account();
+      const todo = recipes.map((_, i) => i).filter(i => !saved.has(i));
+      let done = 0;
+      let next = 0;
+      let failed = 0;
+      setProgress(0);
+      const worker = async () => {
+        while (next < todo.length) {
+          const index = todo[next++];
+          try { await keep(uid, index); } catch (e) { console.error(e); failed++; }
+          setProgress(++done);
+        }
+      };
+      await Promise.all(Array.from({ length: 8 }, worker));
+      if (failed) alert(t.saveFailed);
+    } catch (e) {
+      console.error(e);
+      if ((e as { code?: string }).code !== 'auth/popup-closed-by-user') alert(t.saveFailed);
+    } finally {
+      setProgress(null);
     }
   };
 
@@ -97,10 +118,16 @@ export default function SharePage({ params }: { params: Promise<{ token: string 
 
       {recipes.length > 1 && (
         <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
-          <button onClick={saveAll} style={styles.saveAllBtn}>
-            {t.saveAllToCookbook}
+          <button onClick={saveAll} disabled={progress !== null || saved.size === recipes.length} style={styles.saveAllBtn}>
+            {progress !== null ? t.savingShared(progress, recipes.length)
+              : saved.size === recipes.length ? t.saved
+                : signedIn === false ? t.signInToSave : t.saveAllToCookbook}
           </button>
         </div>
+      )}
+
+      {saved.size > 0 && (
+        <p style={{ textAlign: 'center', marginBottom: '1.5rem' }}><a href="/" style={styles.link}>{t.openCookbook} →</a></p>
       )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', maxWidth: 680, margin: '0 auto' }}>
@@ -113,8 +140,8 @@ export default function SharePage({ params }: { params: Promise<{ token: string 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem' }}>
                 <h2 style={{ margin: 0, fontSize: '1.3rem' }}>{recipe.title}</h2>
                 <button
-                  onClick={() => saveRecipe(recipe, i)}
-                  disabled={saved.has(i) || saving === i}
+                  onClick={() => saveRecipe(i)}
+                  disabled={saved.has(i) || saving === i || progress !== null}
                   style={{ ...styles.saveBtn, ...(saved.has(i) ? styles.savedBtn : {}) }}
                 >
                   {saved.has(i) ? t.saved : saving === i ? '...' : t.save}
@@ -135,22 +162,25 @@ export default function SharePage({ params }: { params: Promise<{ token: string 
                 </div>
               )}
 
-              <div style={styles.split}>
-                <div>
-                  <h3 style={styles.sectionTitle}>{t.ingredients}</h3>
-                  <ul style={styles.list}>
-                    {recipe.ingredients.map((ing, j) => (
-                      <li key={j}><b>{displayQuantity(ing, lang)}</b> {ing.item}</li>
-                    ))}
-                  </ul>
+              <details open={recipes.length <= 5}>
+                <summary style={styles.summary}>{t.viewRecipe}</summary>
+                <div style={styles.split}>
+                  <div>
+                    <h3 style={styles.sectionTitle}>{t.ingredients}</h3>
+                    <ul style={styles.list}>
+                      {recipe.ingredients.map((ing, j) => (
+                        <li key={j}><b>{displayQuantity(ing, lang)}</b> {ing.item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <h3 style={styles.sectionTitle}>{t.instructions}</h3>
+                    <ol style={styles.list}>
+                      {recipe.instructions.map((step, j) => <li key={j}>{step}</li>)}
+                    </ol>
+                  </div>
                 </div>
-                <div>
-                  <h3 style={styles.sectionTitle}>{t.instructions}</h3>
-                  <ol style={styles.list}>
-                    {recipe.instructions.map((step, j) => <li key={j}>{step}</li>)}
-                  </ol>
-                </div>
-              </div>
+              </details>
             </div>
           </div>
         ))}
@@ -178,6 +208,7 @@ const styles: Record<string, React.CSSProperties> = {
   // Side by side when there is room, stacked on a phone: two fixed columns
   // squeezed ingredients and steps into ~150px each.
   split: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem', marginTop: '0.5rem' },
+  summary: { cursor: 'pointer', padding: '0.5rem 0', color: '#FF8E53', fontWeight: 600 },
   sectionTitle: { margin: '0 0 0.5rem', fontSize: '1rem', opacity: 0.9 },
   list: { paddingLeft: '1.2rem', margin: 0, lineHeight: 1.7, fontSize: '0.88rem' },
   saveBtn: { flexShrink: 0, padding: '0.4rem 1rem', borderRadius: '20px', border: 'none', background: 'linear-gradient(90deg, #FF6B35, #FF8E53)', color: '#fff', fontWeight: 600, cursor: 'pointer', fontSize: '0.85rem' },

@@ -71,6 +71,8 @@ import { toPage } from '../lib/scan';
 import MoreWays from '../components/MoreWays';
 import DoublesView from '../components/DoublesView';
 import CategoryPicker from '../components/CategoryPicker';
+import ShareInbox from '../components/ShareInbox';
+import ShareOptions, { ShareTab } from '../components/ShareOptions';
 import { exportRecipesToPdf } from '../lib/printExport';
 import { getStrings, labelText, preferredLang, useLang } from '../lib/i18n';
 import { displayQuantity } from '../lib/quantity';
@@ -1139,84 +1141,8 @@ function HomeContent() {
     if (displayRecipe) exportRecipesToPdf([displayRecipe], { lang });
   };
 
-  const handleExportPdf = (recipesToExport: Recipe[], cookbook: boolean) => {
-    if (recipesToExport.length === 0) return;
-    // Recipes not yet translated print in their own language.
-    exportRecipesToPdf(recipesToExport.map(r => localized(r, lang)), { cookbook, title: t.pdfCookbookTitle, lang });
-  };
-
-  const [shareLink, setShareLink] = useState<string | null>(null);
-  const [shareLoading, setShareLoading] = useState(false);
-  const [shareCopied, setShareCopied] = useState(false);
-  const shareLinkRef = React.useRef<HTMLInputElement>(null);
-
-  const copyShareLink = (link: string) => {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(link).then(() => {
-        setShareCopied(true);
-        setTimeout(() => setShareCopied(false), 2500);
-      }).catch(() => fallbackCopy(link));
-    } else {
-      fallbackCopy(link);
-    }
-  };
-
-  const fallbackCopy = (link: string) => {
-    // The visible input may not be mounted yet when auto-copy fires right
-    // after link creation, so copy from a temporary off-screen textarea.
-    const input = shareLinkRef.current;
-    let copied = false;
-    if (input) {
-      input.select();
-      input.setSelectionRange(0, 99999);
-      copied = document.execCommand('copy');
-    }
-    if (!copied) {
-      const ta = document.createElement('textarea');
-      ta.value = link;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      copied = document.execCommand('copy');
-      ta.remove();
-    }
-    if (copied) {
-      setShareCopied(true);
-      setTimeout(() => setShareCopied(false), 2500);
-    }
-  };
-
-  const handleShare = async (recipesToShare: Recipe[]) => {
-    if (!user) { setError(t.errSignInToShare); return; }
-    setShareLoading(true);
-    try {
-      // Math.random() is not cryptographically secure - its PRNG state is
-      // recoverable from a few outputs, which made share links guessable.
-      const shareToken = crypto.randomUUID().replace(/-/g, '');
-
-      const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
-      // Firestore rejects any object containing `undefined` field values, and
-      // freshly extracted recipes have optional fields left undefined - which
-      // made this write throw and no link was ever created. The JSON
-      // round-trip strips them.
-      const cleanRecipes: Recipe[] = JSON.parse(JSON.stringify(recipesToShare));
-      await setDoc(doc(db, 'shared_links', shareToken), {
-        recipes: cleanRecipes,
-        created_by: user.id,
-        created_at: Date.now(),
-        expires_at: Date.now() + THIRTY_DAYS
-      });
-
-      const link = `${window.location.origin}/share/${shareToken}`;
-      setShareLink(link);
-      setTimeout(() => copyShareLink(link), 50);
-    } catch (e: any) {
-      setError(t.errShare(e.message));
-    } finally {
-      setShareLoading(false);
-    }
-  };
+  /** The share dialog: which tab it opens on, and the recipes picked for it. */
+  const [sharing, setSharing] = useState<{ tab: ShareTab; chosen: Recipe[] | null } | null>(null);
 
   // --- VIEW STATE ---
   type View = 'home' | 'cookbook' | 'details' | 'suggest' | 'shopping' | 'plan';
@@ -1533,8 +1459,8 @@ function HomeContent() {
                       <button className={styles.userMenuItem} onClick={handleExportCookbook}>
                         <span>📥</span> {t.exportCookbook}
                       </button>
-                      <button className={styles.userMenuItem} onClick={() => { setUserMenuOpen(false); handleExportPdf(savedRecipes, true); }}>
-                        <span>📖</span> {t.cookbookPdf}
+                      <button className={styles.userMenuItem} onClick={() => { setUserMenuOpen(false); setSharing({ tab: 'link', chosen: null }); }}>
+                        <span>📤</span> {t.shareOrBook}
                       </button>
                       <button className={styles.userMenuItem} onClick={handleClearImportCache}>
                         <span>🔄</span> {t.resetImportCache}
@@ -1617,14 +1543,9 @@ function HomeContent() {
 
           {error && <div className={styles.error}>{localizeError(error, lang)}{/youtu\.?be/i.test(url) && <><br /><small style={{ opacity: 0.8 }}>{t.youtubeTip}</small></>}</div>}
 
-          {shareLink && (
-            <div className={styles.shareToast}>
-              <input ref={shareLinkRef} readOnly value={shareLink} onClick={e => (e.target as HTMLInputElement).select()} className={styles.shareLinkInput} />
-              <button onClick={() => copyShareLink(shareLink)} className={styles.button} style={{ whiteSpace: 'nowrap', padding: '0.35rem 0.8rem', fontSize: '0.82rem' }}>
-                {shareCopied ? t.copied : t.copy}
-              </button>
-              <button onClick={() => { setShareLink(null); setShareCopied(false); }} className={styles.iconButton} style={{ opacity: 0.5, padding: '0 0.25rem' }}>×</button>
-            </div>
+          {user && <ShareInbox uid={user.id} />}
+          {sharing && (
+            <ShareOptions recipes={savedRecipes} chosen={sharing.chosen} tab={sharing.tab} uid={user?.id ?? null} onClose={() => setSharing(null)} />
           )}
 
           {/* VIEW: HOME (Extraction) */}
@@ -1857,7 +1778,7 @@ function HomeContent() {
                         <button onClick={() => setEditing(true)} className={styles.iconButton} title={t.editRecipe} aria-label={t.editRecipe}>✏️</button>
                       )}
                       <button onClick={handlePrint} className={styles.iconButton} title={t.saveAsPdf}>🖨️</button>
-                      <button onClick={() => recipe && handleShare([recipe])} disabled={shareLoading} className={styles.iconButton} title={t.shareRecipe}>🔗</button>
+                      <button onClick={() => recipe && setSharing({ tab: 'link', chosen: [recipe] })} className={styles.iconButton} title={t.shareRecipe}>🔗</button>
                       <button onClick={handleDelete} className={styles.iconButton} title={t.deleteRecipe} style={{ color: '#ff6b6b' }}>🗑️</button>
                       <button onClick={closeRecipe} className={styles.iconButton} style={{ opacity: 0.6 }}>×</button>
                     </div>
@@ -2327,20 +2248,11 @@ function HomeContent() {
                   </span>
                   <div className={styles.bulkActions}>
                     <button
-                      onClick={() => handleExportPdf(savedRecipes.filter(r => bulkSelected.has(recipeKey(r))), false)}
+                      onClick={() => setSharing({ tab: 'book', chosen: savedRecipes.filter(r => bulkSelected.has(recipeKey(r))) })}
                       className={`${styles.button} ${styles.bulkButton}`}
                       disabled={bulkSelected.size === 0}
-                      title={t.exportPdfTitle}
                     >
-                      🖨️ {t.export}<span className={styles.bulkLabel}> PDF</span>
-                    </button>
-                    <button
-                      onClick={() => handleExportPdf(savedRecipes.filter(r => bulkSelected.has(recipeKey(r))), true)}
-                      className={`${styles.button} ${styles.bulkButton}`}
-                      disabled={bulkSelected.size === 0}
-                      title={t.cookbookPdfTitle}
-                    >
-                      📖 {t.cookbook}<span className={styles.bulkLabel}> PDF</span>
+                      📖 {t.shareTabBook}
                     </button>
                     <button
                       onClick={() => {
@@ -2355,14 +2267,11 @@ function HomeContent() {
                       🛒<span className={styles.bulkLabel}> {t.shoppingShort}</span>
                     </button>
                     <button
-                      onClick={() => {
-                        const recipes = savedRecipes.filter(r => bulkSelected.has(recipeKey(r)));
-                        handleShare(recipes).then(() => { setSelectMode(false); setBulkSelected(new Set()); });
-                      }}
+                      onClick={() => setSharing({ tab: 'link', chosen: savedRecipes.filter(r => bulkSelected.has(recipeKey(r))) })}
                       className={`${styles.button} ${styles.bulkButton} ${styles.bulkPrimary}`}
-                      disabled={shareLoading || bulkSelected.size === 0}
+                      disabled={bulkSelected.size === 0}
                     >
-                      🔗 {shareLoading ? t.creatingLink : t.share}
+                      🔗 {t.share}
                     </button>
                   </div>
                 </div>
@@ -2371,7 +2280,12 @@ function HomeContent() {
               {savedRecipes.length > 1 && !selectMode && !searchQuery.trim() && (
                 showDoubles
                   ? <DoublesView recipes={savedRecipes} onOpen={r => openRecipe(r, 'cookbook')} onRemove={r => void removeRecipe(r)} onClose={() => setShowDoubles(false)} />
-                  : <button type="button" className={styles.textButton} style={{ alignSelf: 'flex-start', minHeight: 44, marginBottom: '0.75rem' }} onClick={() => setShowDoubles(true)}>🧹 {t.doubles}</button>
+                  : (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                      <button type="button" className={styles.textButton} style={{ minHeight: 44 }} onClick={() => setSharing({ tab: 'link', chosen: null })}>📤 {t.shareOrBook}</button>
+                      <button type="button" className={styles.textButton} style={{ minHeight: 44 }} onClick={() => setShowDoubles(true)}>🧹 {t.doubles}</button>
+                    </div>
+                  )
               )}
 
               {savedRecipes.length > 0 && (
