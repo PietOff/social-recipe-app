@@ -1,0 +1,86 @@
+/* "Other ways to add a recipe", below the link field. */
+.ways {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin: 1rem 0;
+}
+
+.ways details {
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.ways summary {
+  padding: 0.85rem 1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ways details > form,
+.ways details > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0 1rem 1rem;
+}
+
+.ways p,
+.ways li {
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.ways ol {
+  padding-left: 1.2rem;
+}
+
+.ways h3 {
+  margin-top: 0.75rem;
+  font-size: 0.95rem;
+}
+
+.ways textarea,
+.ways input[type='search'] {
+  width: 100%;
+  padding: 0.75rem;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  font: inherit;
+  /* Below 16px iOS zooms in on focus. */
+  font-size: 16px;
+}
+
+.ways textarea {
+  resize: vertical;
+}
+
+.sites {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.file {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+}
+
+.file input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.file:focus-within,
+.ways summary:focus-visible {
+  outline: 2px solid #FF8E53;
+  outline-offset: 2px;
+}
