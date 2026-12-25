@@ -18,6 +18,7 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "fake-indexeddb": "^6.2.9",
     "typescript": "^5",
     "vitest": "^3.2.7"
   }

@@ -66,6 +66,7 @@ import { hasLabel, labelValues } from '../lib/labels';
 import { cuisineCategories, cuisineOf, extraFilters, Meal, mealCategories } from '../lib/categories';
 import { Clip, readClip, readClipList } from '../lib/paste';
 import { findDouble } from '../lib/doubles';
+import { CLOUD_COPY, LOCAL_ONLY, forgetCookbook, readCookbook, storeCookbook } from '../lib/cookbookStore';
 import { toPage } from '../lib/scan';
 import MoreWays from '../components/MoreWays';
 import DoublesView from '../components/DoublesView';
@@ -123,6 +124,8 @@ function HomeContent() {
   const [unclear, setUnclear] = useState<{ of: Recipe; words: string[] } | null>(null);
   const [showDoubles, setShowDoubles] = useState(false);
   const savedRecipesRef = React.useRef<Recipe[]>([]);
+  /** Settles once the copy on this device is in savedRecipes. */
+  const localLoaded = React.useRef<Promise<void>>(Promise.resolve());
 
   // Collection import state
   const [collectionVideos, setCollectionVideos] = useState<CollectionVideo[] | null>(null);
@@ -164,6 +167,14 @@ function HomeContent() {
     return isWebUrl(raw);
   };
 
+  /** Puts the copy from this device on screen, behind anything already added. */
+  const showLocal = (list: Recipe[] | null) => {
+    if (!list?.length) return;
+    const add = (now: Recipe[]) => [...now, ...list.filter(r => !now.some(n => isSameRecipe(n, r)))];
+    savedRecipesRef.current = add(savedRecipesRef.current);
+    setSavedRecipes(add);
+  };
+
   // Load saved recipes and user on mount
   React.useEffect(() => {
     // 0. Load previously imported TikTok video IDs to avoid redundant Groq calls
@@ -175,14 +186,8 @@ function HomeContent() {
     setPendingSync(loadPendingSync());
 
     // 1. Immediately hydrate from cache (for instant visibility)
-    const cachedCookbook = localStorage.getItem('chefSocial_cached_cookbook');
-    if (cachedCookbook) {
-      try {
-        setSavedRecipes(JSON.parse(cachedCookbook));
-      } catch (e) {
-        console.error('Failed to parse cached cookbook', e);
-      }
-    }
+    const cached = readCookbook(CLOUD_COPY);
+    localLoaded.current = cached.then(list => showLocal(list));
 
     // 2. Listen to Auth State
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -190,6 +195,8 @@ function HomeContent() {
         // Refreshing an expired token needs a connection; without one the
         // user is still signed in and must not be shown as signed out.
         const token = await firebaseUser.getIdToken().catch(() => '');
+        // The cloud answer is judged against the copy on this device.
+        await localLoaded.current;
         const userData = {
           id: firebaseUser.uid,
           email: firebaseUser.email || '',
@@ -204,19 +211,14 @@ function HomeContent() {
         setUser(null);
         localStorage.removeItem('chefSocial_user');
         // If not logged in, load from local cookbook
-        const saved = localStorage.getItem('chefSocial_cookbook');
-        if (saved && !cachedCookbook) {
-          try {
-            const local: Recipe[] = JSON.parse(saved);
-            const tidied = local.map(r => withoutCountUnits(r) ?? r);
-            setSavedRecipes(tidied);
-            if (tidied.some((r, i) => r !== local[i])) {
-              localStorage.setItem('chefSocial_cookbook', JSON.stringify(tidied));
-            }
-          } catch (e) {
-            console.error('Failed to load old cookbook', e);
-          }
-        }
+        localLoaded.current = cached.then(async cloudCopy => {
+          if (cloudCopy) return;
+          const local = await readCookbook(LOCAL_ONLY);
+          if (!local) return;
+          const tidied = local.map(r => withoutCountUnits(r) ?? r);
+          showLocal(tidied);
+          if (tidied.some((r, i) => r !== local[i])) void storeCookbook(LOCAL_ONLY, tidied);
+        });
       }
     });
 
@@ -278,7 +280,7 @@ function HomeContent() {
       // Sort client-side (no index required)
       setSavedRecipes(tidied);
       if (!querySnapshot.metadata.fromCache || tidied.length > 0) {
-        localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(tidied));
+        void storeCookbook(CLOUD_COPY, tidied);
       }
       if (toRewrite.length && !querySnapshot.metadata.fromCache) {
         void (async () => {
@@ -328,7 +330,7 @@ function HomeContent() {
       if (synced.length > 0) {
         setSavedRecipes(prev => {
           const next = mergeSynced(base ?? prev, synced);
-          localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(next));
+          void storeCookbook(CLOUD_COPY, next);
           return next;
         });
       }
@@ -362,14 +364,13 @@ function HomeContent() {
       localStorage.setItem('chefSocial_user', JSON.stringify(userData));
 
       // Migrate local recipes to Cloud Firestore
-      const localRecipes = localStorage.getItem('chefSocial_cookbook');
+      const localRecipes = await readCookbook(LOCAL_ONLY);
       if (localRecipes) {
         try {
-          const recipes: Recipe[] = JSON.parse(localRecipes);
-          for (const r of recipes) {
+          for (const r of localRecipes) {
             await saveRecipeToCloud(firebaseUser.uid, r);
           }
-          localStorage.removeItem('chefSocial_cookbook'); // Clear local after migration
+          await forgetCookbook(LOCAL_ONLY); // Clear local after migration
         } catch (e) {
           console.error('Migration failed:', e);
           setCookbookError(t.errMigration);
@@ -405,7 +406,7 @@ function HomeContent() {
         setShoppingList(EMPTY_LIST);
       }
       localStorage.removeItem('chefSocial_user');
-      localStorage.removeItem('chefSocial_cached_cookbook');
+      void forgetCookbook(CLOUD_COPY);
       setSavedRecipes([]);
     } catch (e) {
       console.error('Logout failed:', e);
@@ -442,7 +443,7 @@ function HomeContent() {
     setSavedRecipes(prev => {
       if (prev.some(r => isSameRecipe(r, removed))) return prev;
       const next = [removed, ...prev];
-      localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(next));
+      void storeCookbook(CLOUD_COPY, next);
       return next;
     });
     setCookbookError(getStrings().errDeleteFailed(removed.title || getStrings().recipeFallback));
@@ -460,11 +461,11 @@ function HomeContent() {
       setSavedRecipes(newSaved);
 
       if (!user) {
-        localStorage.setItem('chefSocial_cookbook', JSON.stringify(newSaved));
+        void storeCookbook(LOCAL_ONLY, newSaved);
       } else if (recipeToDelete?.id) {
         try {
           await deleteDoc(doc(db, 'recipes', recipeToDelete.id));
-          localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(newSaved));
+          void storeCookbook(CLOUD_COPY, newSaved);
         } catch (e) {
           console.error('Failed to delete from Firestore', e);
           restoreAfterFailedDelete(recipeToDelete);
@@ -484,19 +485,19 @@ function HomeContent() {
             const next = [savedRecipe, ...prev.filter(r => !isSameRecipe(r, recipeToSave))];
             // Write the cache from the value we just computed. The old code
             // serialised the pre-update `savedRecipes` closure, so the cache drifted.
-            localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(next));
+            void storeCookbook(CLOUD_COPY, next);
             return next;
           });
         } catch (e) {
           // Never silently: a save that only reached localStorage looks
           // identical to a real one until you open the app on another device.
           console.error('Cloud save failed, kept locally', e);
-          localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(optimistic));
+          void storeCookbook(CLOUD_COPY, optimistic);
           setPendingSync(addPendingSync(recipeToSave));
           setCookbookError(t.errLocalOnly(recipeToSave.title || t.recipeFallback));
         }
       } else {
-        localStorage.setItem('chefSocial_cookbook', JSON.stringify(optimistic));
+        void storeCookbook(LOCAL_ONLY, optimistic);
       }
     }
   };
@@ -576,9 +577,7 @@ function HomeContent() {
   const mergeImportedRecipe = React.useCallback((saved: Recipe) => {
     setSavedRecipes(prev => {
       const next = [saved, ...prev.filter(r => !isSameRecipe(r, saved))];
-      try {
-        localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(next));
-      } catch { /* quota */ }
+      void storeCookbook(CLOUD_COPY, next);
       return next;
     });
     const key = saved.video_id || videoIdFromUrl(saved.source_url) || saved.source_url;
@@ -614,6 +613,7 @@ function HomeContent() {
    */
   const showAndSave = async (found: Recipe, onShown?: () => void) => {
     if (!found.ingredients?.length) { setRecipe(found); onShown?.(); return; } // nothing worth keeping
+    await localLoaded.current;
     const { recipe: fresh, isNew } = forCookbook(found, savedRecipesRef.current);
     setRecipe(fresh);
     onShown?.();
@@ -622,12 +622,13 @@ function HomeContent() {
     const add = (prev: Recipe[]) => [kept, ...prev.filter(r => !isSameRecipe(r, kept))];
 
     await auth.authStateReady();
+    await localLoaded.current;
     const uid = auth.currentUser?.uid;
     setAutoSavedDouble(findDouble(kept, savedRecipesRef.current));
     setSavedRecipes(add);
     setAutoSaved(kept);
     if (!uid) {
-      localStorage.setItem('chefSocial_cookbook', JSON.stringify(add(savedRecipesRef.current)));
+      void storeCookbook(LOCAL_ONLY, add(savedRecipesRef.current));
       return;
     }
     try {
@@ -636,7 +637,7 @@ function HomeContent() {
       setRecipe(cur => (cur && isSameRecipe(cur, saved) ? { ...cur, id: saved.id, created_at: saved.created_at } : cur));
     } catch (e) {
       console.error('Cloud save failed, kept locally', e);
-      localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(add(savedRecipesRef.current)));
+      void storeCookbook(CLOUD_COPY, add(savedRecipesRef.current));
       setPendingSync(addPendingSync(kept));
       setCookbookError(getStrings().errLocalOnly(kept.title || getStrings().recipeFallback));
     }
@@ -881,9 +882,9 @@ function HomeContent() {
           return;
         }
       }
-      localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(updated));
+      void storeCookbook(CLOUD_COPY, updated);
     } else {
-      localStorage.setItem('chefSocial_cookbook', JSON.stringify(updated));
+      void storeCookbook(LOCAL_ONLY, updated);
     }
   };
 
@@ -950,9 +951,7 @@ function HomeContent() {
         if (savedRecipes.some(r => isSameRecipe(r, source))) {
           setSavedRecipes(prev => {
             const list = prev.map(r => (isSameRecipe(r, source) ? withTranslation(r, lang, text) : r));
-            try {
-              localStorage.setItem(user ? 'chefSocial_cached_cookbook' : 'chefSocial_cookbook', JSON.stringify(list));
-            } catch { /* quota */ }
+            void storeCookbook(user ? CLOUD_COPY : LOCAL_ONLY, list);
             return list;
           });
           const stored = savedRecipes.find(r => isSameRecipe(r, source));
@@ -985,9 +984,7 @@ function HomeContent() {
     setRecipe(cur => (cur ? withN(cur) : cur));
     setSavedRecipes(prev => {
       const next = prev.map(withN);
-      try {
-        localStorage.setItem(user ? 'chefSocial_cached_cookbook' : 'chefSocial_cookbook', JSON.stringify(next));
-      } catch { /* quota */ }
+      void storeCookbook(user ? CLOUD_COPY : LOCAL_ONLY, next);
       if (user) {
         next.forEach((r, i) => {
           if (r !== prev[i] && r.id) {
@@ -1065,14 +1062,14 @@ function HomeContent() {
     const optimistic = replace(savedRecipes, updated);
     setSavedRecipes(optimistic);
     if (!user) {
-      localStorage.setItem('chefSocial_cookbook', JSON.stringify(optimistic));
+      void storeCookbook(LOCAL_ONLY, optimistic);
       return;
     }
     try {
       const stored = await updateRecipeInCloud(user.id, updated);
       setSavedRecipes(prev => {
         const next = replace(prev, stored);
-        localStorage.setItem('chefSocial_cached_cookbook', JSON.stringify(next));
+        void storeCookbook(CLOUD_COPY, next);
         return next;
       });
     } catch (e) {
