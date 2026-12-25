@@ -300,6 +300,16 @@ const en = {
     produce: 'Fruit & vegetables', meat: 'Meat, fish & veggie', dairy: 'Dairy & eggs', bakery: 'Bread', pantry: 'Pantry',
     spices: 'Herbs & spices', frozen: 'Frozen', drinks: 'Drinks', other: 'Other',
   },
+  undo: 'Undo',
+  notThisIngredient: 'Leave out an ingredient',
+  rethought: (what: string, replaced: number, removed: number) =>
+    `No more ${what}.` + (replaced ? ` ${replaced} ${plural(replaced, 'dish', 'dishes')} replaced.` : '')
+    + (removed ? ` ${removed} ${plural(removed, 'day is', 'days are')} now empty: nothing else fits.` : ''),
+  browseMeals: 'Browse by meal',
+  cuisine: 'Cuisine',
+  moreFilters: 'More filters',
+  allMeals: 'All recipes',
+  clearFilters: 'Clear filters',
   inTrolley: 'In the trolley',
   offline: 'No connection. Your cookbook, week menu and groceries still work; fetching new recipes does not.',
 };
@@ -576,6 +586,16 @@ const nl: Strings = {
     produce: 'Groente & fruit', meat: 'Vlees, vis & vega', dairy: 'Zuivel & eieren', bakery: 'Brood', pantry: 'Voorraadkast',
     spices: 'Kruiden & specerijen', frozen: 'Diepvries', drinks: 'Dranken', other: 'Overig',
   },
+  undo: 'Ongedaan maken',
+  notThisIngredient: 'Ingrediënt niet meer gebruiken',
+  rethought: (what, replaced, removed) =>
+    `Geen ${what} meer.` + (replaced ? ` ${replaced} ${plural(replaced, 'gerecht', 'gerechten')} vervangen.` : '')
+    + (removed ? ` ${removed} ${plural(removed, 'dag is', 'dagen zijn')} nu leeg: er past niets anders.` : ''),
+  browseMeals: 'Kies een maaltijd',
+  cuisine: 'Keuken',
+  moreFilters: 'Meer filters',
+  allMeals: 'Alle recepten',
+  clearFilters: 'Filters wissen',
   inTrolley: 'In het karretje',
   offline: 'Geen verbinding. Je kookboek, weekmenu en boodschappen werken gewoon; nieuwe recepten ophalen niet.',
 };
@@ -625,6 +645,8 @@ const LABELS_NL: Record<string, string> = {
   'cocktail': 'Cocktail',
   'sauce': 'Saus',
   'side': 'Bijgerecht',
+  'other': 'Overig',
+  'other cuisine': 'Overige keukens',
   // Extras
   'healthy': 'Gezond',
   'quick': 'Snel',
