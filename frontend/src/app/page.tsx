@@ -82,6 +82,7 @@ import ShoppingListView from '../components/ShoppingListView';
 import CookingMode from '../components/CookingMode';
 import WeekPlanView, { dayLabel } from '../components/WeekPlanView';
 import { addDays, addMeal, EMPTY_PLAN, loadPlan, MealPlan, planEntries, savePlan, toDay } from '../lib/plan';
+import { useStateSync } from '../hooks/useStateSync';
 import { registerOffline, useOnline } from '../lib/offline';
 
 interface User {
@@ -377,8 +378,15 @@ function HomeContent() {
   const handleLogout = async () => {
     setUserMenuOpen(false);
     try {
+      // The week menu and list go with the account, unless something here has
+      // not reached the cloud yet: then this device has the only copy.
+      const clearState = stateIsSafe();
       await signOut(auth);
       setUser(null);
+      if (clearState) {
+        setPlan(EMPTY_PLAN);
+        setShoppingList(EMPTY_LIST);
+      }
       localStorage.removeItem('chefSocial_user');
       localStorage.removeItem('chefSocial_cached_cookbook');
       setSavedRecipes([]);
@@ -900,7 +908,7 @@ function HomeContent() {
     }
   };
 
-  // --- Shopping list, kept on this device.
+  // --- Shopping list, kept on this device and synced below.
   const [shoppingList, setShoppingList] = useState<ShoppingList>(EMPTY_LIST);
   const shoppingLoaded = React.useRef(false);
   React.useEffect(() => {
@@ -921,7 +929,7 @@ function HomeContent() {
   const shoppingEntry = recipe ? shoppingList.entries.find(e => e.key === currentRecipeKey) : undefined;
   const onShoppingList = !!shoppingEntry && Math.abs(shoppingEntry.factor - scaleFactor) < 1e-9;
 
-  // --- Week menu, kept on this device (lib/plan.ts).
+  // --- Week menu, kept on this device (lib/plan.ts) and synced below.
   const [plan, setPlan] = useState<MealPlan>(EMPTY_PLAN);
   // Kept here so closing a recipe returns to the week it was opened from.
   const [planWeek, setPlanWeek] = useState<string | null>(null);
@@ -933,6 +941,15 @@ function HomeContent() {
   React.useEffect(() => {
     if (planLoaded.current) savePlan(plan);
   }, [plan]);
+  // Both follow the account: the same week menu and list on every device.
+  const [stateLoaded, setStateLoaded] = useState(false);
+  React.useEffect(() => { setStateLoaded(true); }, []);
+  const sharedState = React.useMemo(() => ({ plan, shopping: shoppingList }), [plan, shoppingList]);
+  const stateIsSafe = useStateSync(user?.id ?? null, stateLoaded, sharedState, next => {
+    setPlan(next.plan);
+    setShoppingList(next.shopping);
+  });
+
   const planToShopping = (monday: string) => {
     const entries = planEntries(plan, savedRecipes, monday, toDay(new Date()), r => localized(r, lang));
     setShoppingList(prev => setPlanEntries(prev, monday, entries));
