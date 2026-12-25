@@ -2,7 +2,7 @@ import os
 import json
 import logging
 import typing_extensions
-from typing import List, Optional
+from typing import Tuple, List, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
@@ -122,12 +122,13 @@ def assert_supported_url(url: str) -> str:
             status_code=400,
             detail="Unsupported URL. Paste a TikTok, Instagram or YouTube link, or a link to a recipe page.",
         )
-    # A YouTube link that names its video needs no resolving. Following it would
-    # go wrong: YouTube sends servers on to a google.com robot check.
-    if _hostname(url).endswith(("youtube.com", "youtu.be")) and YOUTUBE_VIDEO_ID_RE.search(url):
-        return url
     resolved = resolve_redirects(url)
     if not _host_allowed(resolved):
+        # YouTube sends servers on to a google.com robot check for ordinary
+        # videos. The link itself already names the video, so keep that. Shorts
+        # do resolve, to a mobile page that has the description.
+        if _hostname(url).endswith(("youtube.com", "youtu.be")) and YOUTUBE_VIDEO_ID_RE.search(url):
+            return url
         raise HTTPException(status_code=400, detail="URL redirected to an unsupported destination.")
     return resolved
 
@@ -752,11 +753,37 @@ def youtube_page_extract(url: str) -> dict:
     return out
 
 
-YOUTUBE_GEMINI_MAX_SECONDS = 25 * 60
+# Google's documented model for watching YouTube links. Separate from
+# GEMINI_MODEL, as not every model takes video links.
+GEMINI_VIDEO_MODEL = os.getenv("GEMINI_VIDEO_MODEL", "gemini-3.8-flash")
+
+YOUTUBE_PROMPT = (
+    "Write down the recipe made in this cooking video: the dish, servings, every ingredient with "
+    "the amount that is said or shown, and the steps in order with times and temperatures. "
+    "Use only what the video says or shows. Leave an amount out when it is not given; never guess one. "
+    "If no recipe is made in this video, answer only: NO RECIPE")
 
 
-def youtube_recipe_via_gemini(url: str) -> str:
-    """The recipe in a public YouTube video as text, or "" when there is none.
+def _watch_with_interactions(client, link: str) -> str:
+    interaction = client.interactions.create(
+        model=GEMINI_VIDEO_MODEL,
+        input=[{"type": "text", "text": YOUTUBE_PROMPT}, {"type": "video", "uri": link}],
+        timeout=100,
+    )
+    return interaction.output_text or ""
+
+
+def _watch_with_generate_content(client, link: str) -> str:
+    response = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=types.Content(role="user", parts=[
+            types.Part(file_data=types.FileData(file_uri=link)), types.Part(text=YOUTUBE_PROMPT)]),
+    )
+    return response.text or ""
+
+
+def watch_youtube(url: str) -> Tuple[str, List[str]]:
+    """What Gemini saw in a public YouTube video, plus why any attempt failed.
 
     YouTube answers servers with a robot check more and more often, which hides
     the description and captions. Gemini takes public YouTube links directly and
@@ -765,30 +792,26 @@ def youtube_recipe_via_gemini(url: str) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     vid = video_id_from_url(url)
     if not api_key or not vid:
-        return ""
-    try:
-        response = genai.Client(api_key=api_key).models.generate_content(
-            model=GEMINI_MODEL,
-            contents=types.Content(role="user", parts=[
-                types.Part(
-                    file_data=types.FileData(file_uri=f"https://www.youtube.com/watch?v={vid}"),
-                    video_metadata=types.VideoMetadata(end_offset=f"{YOUTUBE_GEMINI_MAX_SECONDS}s"),
-                ),
-                types.Part(text=(
-                    "Write down the recipe made in this cooking video: the dish, servings, every ingredient with "
-                    "the amount that is said or shown, and the steps in order with times and temperatures. "
-                    "Use only what the video says or shows. Leave an amount out when it is not given; never guess one. "
-                    "If no recipe is made in this video, answer only: NO RECIPE")),
-            ]),
-            config=types.GenerateContentConfig(
-                temperature=0, media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW),
-        )
-    except Exception as e:
-        raise_if_quota(e)
-        logger.warning(f"Gemini could not watch {url}: {e}")
-        return ""
-    text = (response.text or "").strip()
-    logger.info(f"Gemini watched {url}: {len(text)} chars")
+        return "", ["no Gemini key or no video id"]
+    client = genai.Client(api_key=api_key)
+    link = f"https://www.youtube.com/watch?v={vid}"
+    errors: List[str] = []
+    for watch in (_watch_with_interactions, _watch_with_generate_content):
+        try:
+            text = watch(client, link).strip()
+            if text:
+                logger.info(f"Gemini watched {link}: {len(text)} chars")
+                return text, errors
+            errors.append(f"{watch.__name__}: empty answer")
+        except Exception as e:
+            errors.append(f"{watch.__name__}: {type(e).__name__}: {str(e)[:300]}")
+    logger.warning(f"Gemini could not watch {link}: {' | '.join(errors)}")
+    return "", errors
+
+
+def youtube_recipe_via_gemini(url: str) -> str:
+    """The recipe in a public YouTube video as text, or "" when there is none."""
+    text, _ = watch_youtube(url)
     return "" if text.upper().startswith("NO RECIPE") else text
 
 
@@ -861,6 +884,11 @@ def get_video_data(url: str, extract_audio: bool = False):
         if watched:
             vid = video_id_from_url(url)
             return f"[RECIPE AS SHOWN IN THE VIDEO]:\n{watched}", f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", None
+        # Nothing below gets past the robot check either; its page would only be
+        # parsed as an "Empty Recipe".
+        raise HTTPException(
+            status_code=503,
+            detail="YouTube does not let our server read this video right now. Try again later, or paste the recipe text.")
 
     # Instagram primary path: full caption from the login-free embed page.
     # The normal post page is behind a login wall for server IPs, which
@@ -2636,6 +2664,19 @@ def thumbnail(video_id: str, _rl: None = Depends(thumb_rate_limit)):
         status_code=302,
         headers={"Cache-Control": "public, max-age=1800"},
     )
+
+
+@app.get("/debug/youtube")
+def debug_youtube(url: str, _rl: None = Depends(rate_limit)):
+    """Read-only diagnostic: what YouTube and Gemini return for a video here."""
+    safe_url = assert_supported_url(url)
+    if not _is_youtube(safe_url):
+        raise HTTPException(status_code=400, detail="Not a YouTube URL.")
+    page = youtube_page_extract(safe_url)
+    text, errors = watch_youtube(safe_url)
+    return {"resolved_url": safe_url, "page_description_chars": len(page["desc"]),
+            "page_subtitle_chars": len(page["subtitles"]), "gemini_chars": len(text),
+            "gemini_preview": text[:300], "gemini_errors": errors}
 
 
 @app.get("/debug/instagram")
