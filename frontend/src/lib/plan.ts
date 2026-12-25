@@ -11,7 +11,7 @@ import { containsTerm, normalize } from './text';
 /**
  * The week menu: which recipe is planned on which day, for how many people.
  *
- * Kept on this device, like the shopping list. Everything here works on the
+ * Kept on this device and synced like the shopping list (lib/stateSync.ts). Everything here works on the
  * saved cookbook alone, so planning needs neither the backend nor a connection.
  */
 
