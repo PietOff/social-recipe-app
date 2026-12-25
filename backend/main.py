@@ -2263,6 +2263,39 @@ def estimate_nutrition(request: NutritionRequest, _rl: None = Depends(rate_limit
     return {"results": results}
 
 
+MAX_PASTED_CHARS = 15000
+
+
+class PastedRecipeRequest(BaseModel):
+    text: str
+    language: str = "en"
+    # Where the text came from. Kept as the source; never fetched.
+    source_url: Optional[str] = None
+    image_url: Optional[str] = None
+
+
+@app.post("/parse-recipe-text")
+def parse_recipe_text(request: PastedRecipeRequest, _rl: None = Depends(rate_limit)):
+    """A recipe from text the user copied, from any app or page they can read."""
+    text = request.text.strip()
+    if len(text) < 30:
+        raise HTTPException(status_code=422, detail="This text is too short for a recipe.")
+    recipe_data = parse_with_llm(text[:MAX_PASTED_CHARS], "", request.language, source="website")
+    if not recipe_has_content(recipe_data):
+        raise HTTPException(status_code=422, detail="No recipe found in this text.")
+
+    def web_link(value: Optional[str]) -> Optional[str]:
+        value = (value or "").strip()
+        return value if len(value) <= 2000 and website.is_web_url(value) else None
+
+    source = web_link(request.source_url)
+    recipe_data["video_id"] = None
+    recipe_data["source_url"] = website.canonicalize_web_url(source) if source else None
+    recipe_data["image_url"] = web_link(request.image_url)
+    recipe_data["language"] = normalize_language(request.language)
+    return recipe_data
+
+
 @app.post("/extract-recipe")
 def extract_recipe(request: ExtractRequest, _rl: None = Depends(rate_limit)):
     if not is_platform_url(request.url) and website.is_web_url(request.url):

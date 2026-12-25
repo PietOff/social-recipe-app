@@ -62,6 +62,8 @@ import { addPendingSync, flushPendingSync, loadPendingSync, mergeSynced } from '
 import { MOOD_CHIPS, recommendFromCookbook, Suggestion } from '../lib/recommend';
 import { hasLabel, labelValues } from '../lib/labels';
 import { cuisineCategories, cuisineOf, extraFilters, Meal, mealCategories } from '../lib/categories';
+import { Clip, readClip } from '../lib/paste';
+import MoreWays from '../components/MoreWays';
 import CategoryPicker from '../components/CategoryPicker';
 import { exportRecipesToPdf } from '../lib/printExport';
 import { getStrings, labelText, preferredLang, useLang } from '../lib/i18n';
@@ -676,6 +678,38 @@ function HomeContent() {
     }
   };
 
+  // Text the user copied, or the recipe the Safari bookmark took from a page.
+  const extractText = async ({ text, url: source, image }: Clip, language = lang) => {
+    const existing = source ? findSavedRecipe(source, savedRecipesRef.current) : null;
+    setError(null);
+    setCollectionVideos(null);
+    setCollectionTitle(null);
+    setRecipe(existing);
+    if (existing) return;
+    setLoading(true);
+    try {
+      await wakeBackend();
+      const found = await apiPost<Recipe>('/parse-recipe-text', { text, language, source_url: source, image_url: image });
+      setRecipe(found);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  /** A list of links goes through the same screen as a TikTok collection. */
+  const reviewLinks = (items: CollectionVideo[], title: string) => {
+    const failedNow = loadFailedImportIds();
+    setError(null);
+    setRecipe(null);
+    setFailedVideoIds(failedNow);
+    setCollectionVideos(items);
+    setCollectionTitle(title);
+    setSelectedVideoIds(new Set(items.map(v => v.video_id ?? v.url).filter(k => !failedNow.has(k) && !importedVideoIds.has(k))));
+    window.scrollTo({ top: 0 });
+  };
+
   // A link shared into the app (iPhone Shortcut or Android share sheet)
   // arrives as ?url= or ?text=. Show it in the field, start extracting, and
   // clean the address so a reload doesn't extract it again.
@@ -683,6 +717,13 @@ function HomeContent() {
   React.useEffect(() => {
     if (sharedLinkHandled.current) return;
     sharedLinkHandled.current = true;
+    const clip = readClip(window.location.hash);
+    if (clip) {
+      window.history.replaceState(null, '', window.location.pathname);
+      setView('home');
+      void extractText(clip, preferredLang());
+      return;
+    }
     const link = sharedLinkFromSearch(window.location.search);
     if (!link) return;
     window.history.replaceState(null, '', withoutShareParams(window.location.pathname, window.location.search, window.location.hash));
@@ -1499,6 +1540,16 @@ function HomeContent() {
               )}
               {view === 'home' && !recipe && !collectionVideos && online && backendStatus === 'down' && (
                 <p className={styles.serverHint} role="status">{t.serverDownHint}</p>
+              )}
+
+              {view === 'home' && !recipe && !collectionVideos && importProgress.status !== 'running' && (
+                <MoreWays
+                  busy={loading}
+                  signedIn={!!user}
+                  onLink={link => { setUrl(link); void extractLink(link); }}
+                  onLinks={reviewLinks}
+                  onText={text => void extractText({ text })}
+                />
               )}
 
               {/* Collection detected UI */}
